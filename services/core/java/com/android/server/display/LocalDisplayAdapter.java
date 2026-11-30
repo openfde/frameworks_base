@@ -585,32 +585,21 @@ final class LocalDisplayAdapter extends DisplayAdapter {
         }
 
         private int getLogicalDensity() {
-            // OpenFDE: the physical monitor can have a different resolution on every
-            // boot, so derive the logical density from the width HWC just reported
-            // instead of the build-time ro.sf.lcd_density (which is write-once and
-            // already consumed by SurfaceFlinger before HWC is loaded).
-            // Only applies to the internal (primary) display; external displays keep
-            // the default behavior of inheriting the primary's density in
-            // LogicalDisplay. Toggle persist.openfde.density_by_width=false to disable.
+            // OpenFDE: HWC owns the width -> density policy and reports the result
+            // through DpiX/DpiY. The framework only applies the HWC hint; if HWC
+            // has not provided a valid DPI yet, fall back to the original AOSP
+            // DensityMapping / static density path below.
             if (SystemProperties.getBoolean("persist.openfde.density_by_width", true)
-                    && mStaticDisplayInfo.isInternal && mInfo != null && mInfo.width > 0) {
-                final int width = mInfo.width;
-                final int density;
-                if (width <= 1920) {
-                    density = 160;
-                } else if (width <= 2560) {
-                    density = 256;
-                } else {
-                    density = width / 11;
-                }
-                Slog.i(TAG, "OpenFDE: logical density " + density + " for width " + width);
+                    && mStaticDisplayInfo.isInternal && mInfo != null && mInfo.xDpi > 0) {
+                final int density = (int) (mInfo.xDpi + 0.5f);
+                Slog.i(TAG, "OpenFDE: logical density " + density + " from HWC");
                 return density;
             }
 
             // OpenFDE: external displays must return 0 so that LogicalDisplay
-            // applies the width-based density tier (or AOSP's calculateBaseDensity
-            // when the feature is off), regardless of whether a DensityMapping
-            // is configured.
+            // consumes the HWC density hint (or AOSP's calculateBaseDensity when
+            // the feature is off), regardless of whether a DensityMapping is
+            // configured.
             if (!mStaticDisplayInfo.isInternal) {
                 return 0;
             }
@@ -823,9 +812,9 @@ final class LocalDisplayAdapter extends DisplayAdapter {
                 final DisplayAddress displayAddress = DisplayAddress.fromPhysicalDisplayId(
                         mPhysicalDisplayId, mPort, mStableEdidsFlag);
                 mInfo.address = displayAddress;
-                mInfo.densityDpi = getLogicalDensity();
                 mInfo.xDpi = mActiveSfDisplayMode.xDpi;
                 mInfo.yDpi = mActiveSfDisplayMode.yDpi;
+                mInfo.densityDpi = getLogicalDensity();
                 mInfo.deviceProductInfo = mStaticDisplayInfo.deviceProductInfo;
 
                 if (mConnectedHdcpLevel != 0) {

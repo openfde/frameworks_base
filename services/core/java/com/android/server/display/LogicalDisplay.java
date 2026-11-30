@@ -585,26 +585,17 @@ final class LogicalDisplay {
             mBaseDisplayInfo.userDisabledHdrTypes = mUserDisabledHdrTypes;
             mBaseDisplayInfo.minimalPostProcessingSupported =
                     deviceInfo.allmSupported || deviceInfo.gameContentTypeSupported;
-            // OpenFDE: external displays report densityDpi=0 (see
-            // LocalDisplayAdapter.getLogicalDensity()), which would otherwise be
-            // derived from ro.sf.lcd_density via calculateBaseDensity() and ignore
-            // the actual monitor width. Apply the same width-based tiers used for
-            // the internal display when the feature is enabled.
+            // OpenFDE: HWC reports the width-based density for external displays
+            // through DpiX/DpiY. LocalDisplayAdapter leaves densityDpi at 0 for
+            // external displays so the HWC hint is consumed here. If HWC has no
+            // valid DPI yet, fall back to AOSP's calculateBaseDensity().
             if (deviceInfo.densityDpi <= 0
                     && SystemProperties.getBoolean("persist.openfde.density_by_width", true)
-                    && deviceInfo.type == Display.TYPE_EXTERNAL && deviceInfo.width > 0) {
-                final int externalWidth = deviceInfo.width;
-                final int externalDensity;
-                if (externalWidth <= 1920) {
-                    externalDensity = 160;
-                } else if (externalWidth <= 2560) {
-                    externalDensity = 256;
-                } else {
-                    externalDensity = externalWidth / 11;
-                }
+                    && deviceInfo.type == Display.TYPE_EXTERNAL && deviceInfo.xDpi > 0) {
+                final int externalDensity = (int) (deviceInfo.xDpi + 0.5f);
                 mBaseDisplayInfo.logicalDensityDpi = externalDensity;
                 Slog.i(TAG, "OpenFDE: external display logical density " + externalDensity
-                        + " for width " + externalWidth);
+                        + " from HWC");
             } else {
                 mBaseDisplayInfo.logicalDensityDpi = deviceInfo.densityDpi > 0
                         ? deviceInfo.densityDpi
