@@ -585,16 +585,29 @@ final class LocalDisplayAdapter extends DisplayAdapter {
         }
 
         private int getLogicalDensity() {
-            DensityMapping densityMapping = getDisplayDeviceConfig().getDensityMapping();
-            if (densityMapping == null) {
-                if (!mStaticDisplayInfo.isInternal) {
-                    // Return 0 for external displays as the base density will be calculated in
-                    // the LogicalDisplay.
-                    return 0;
-                }
-                return (int) (mStaticDisplayInfo.density * 160 + 0.5);
+            // OpenFDE: HWC owns the width -> density policy and reports the result
+            // through DpiX/DpiY. The framework only applies the HWC hint; if HWC
+            // has not provided a valid DPI yet, fall back to the original AOSP
+            // DensityMapping / static density path below.
+            if (SystemProperties.getBoolean("persist.openfde.density_by_width", true)
+                    && mStaticDisplayInfo.isInternal && mInfo != null && mInfo.xDpi > 0) {
+                final int density = (int) (mInfo.xDpi + 0.5f);
+                Slog.i(TAG, "OpenFDE: logical density " + density + " from HWC");
+                return density;
             }
 
+            // OpenFDE: external displays must return 0 so that LogicalDisplay
+            // consumes the HWC density hint (or AOSP's calculateBaseDensity when
+            // the feature is off), regardless of whether a DensityMapping is
+            // configured.
+            if (!mStaticDisplayInfo.isInternal) {
+                return 0;
+            }
+
+            DensityMapping densityMapping = getDisplayDeviceConfig().getDensityMapping();
+            if (densityMapping == null) {
+                return (int) (mStaticDisplayInfo.density * 160 + 0.5);
+            }
             return densityMapping.getDensityForResolution(mInfo.width, mInfo.height);
         }
 
@@ -799,9 +812,9 @@ final class LocalDisplayAdapter extends DisplayAdapter {
                 final DisplayAddress displayAddress = DisplayAddress.fromPhysicalDisplayId(
                         mPhysicalDisplayId, mPort, mStableEdidsFlag);
                 mInfo.address = displayAddress;
-                mInfo.densityDpi = getLogicalDensity();
                 mInfo.xDpi = mActiveSfDisplayMode.xDpi;
                 mInfo.yDpi = mActiveSfDisplayMode.yDpi;
+                mInfo.densityDpi = getLogicalDensity();
                 mInfo.deviceProductInfo = mStaticDisplayInfo.deviceProductInfo;
 
                 if (mConnectedHdcpLevel != 0) {

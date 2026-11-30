@@ -33,6 +33,7 @@ import android.annotation.Nullable;
 import android.graphics.Point;
 import android.graphics.Rect;
 import android.hardware.display.DisplayManagerInternal;
+import android.os.SystemProperties;
 import android.util.ArraySet;
 import android.util.CopyOnWriteSparseArray;
 import android.util.IndentingPrintWriter;
@@ -584,10 +585,23 @@ final class LogicalDisplay {
             mBaseDisplayInfo.userDisabledHdrTypes = mUserDisabledHdrTypes;
             mBaseDisplayInfo.minimalPostProcessingSupported =
                     deviceInfo.allmSupported || deviceInfo.gameContentTypeSupported;
-            mBaseDisplayInfo.logicalDensityDpi = deviceInfo.densityDpi > 0
-                    ? deviceInfo.densityDpi
-                    : DisplayDensityConfiguration.calculateBaseDensity(currentXDpi, currentYDpi,
-                            maskedWidth, maskedHeight);
+            // OpenFDE: HWC reports the width-based density for external displays
+            // through DpiX/DpiY. LocalDisplayAdapter leaves densityDpi at 0 for
+            // external displays so the HWC hint is consumed here. If HWC has no
+            // valid DPI yet, fall back to AOSP's calculateBaseDensity().
+            if (deviceInfo.densityDpi <= 0
+                    && SystemProperties.getBoolean("persist.openfde.density_by_width", true)
+                    && deviceInfo.type == Display.TYPE_EXTERNAL && deviceInfo.xDpi > 0) {
+                final int externalDensity = (int) (deviceInfo.xDpi + 0.5f);
+                mBaseDisplayInfo.logicalDensityDpi = externalDensity;
+                Slog.i(TAG, "OpenFDE: external display logical density " + externalDensity
+                        + " from HWC");
+            } else {
+                mBaseDisplayInfo.logicalDensityDpi = deviceInfo.densityDpi > 0
+                        ? deviceInfo.densityDpi
+                        : DisplayDensityConfiguration.calculateBaseDensity(currentXDpi, currentYDpi,
+                                maskedWidth, maskedHeight);
+            }
             mBaseDisplayInfo.physicalXDpi = currentXDpi;
             mBaseDisplayInfo.physicalYDpi = currentYDpi;
             mBaseDisplayInfo.appVsyncOffsetNanos = deviceInfo.appVsyncOffsetNanos;
