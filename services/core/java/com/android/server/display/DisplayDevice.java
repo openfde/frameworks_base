@@ -98,9 +98,12 @@ public abstract class DisplayDevice {
         if (userPreferredMode != null) {
             for (int i = 0; i < supportedModes.length; i++) {
                 Display.Mode supportedMode = supportedModes[i];
-                if (userPreferredMode.matches(supportedMode.getPhysicalWidth(),
-                        supportedMode.getPhysicalHeight(),
-                        supportedMode.getRefreshRate())) {
+                // OpenFDE: tolerate float noise (e.g. 60.0 vs 60.000004).
+                if (userPreferredMode.getPhysicalWidth() == supportedMode.getPhysicalWidth()
+                        && userPreferredMode.getPhysicalHeight()
+                                == supportedMode.getPhysicalHeight()
+                        && Math.abs(userPreferredMode.getRefreshRate()
+                                - supportedMode.getRefreshRate()) < 0.1f) {
                     return supportedMode.getModeId();
                 }
             }
