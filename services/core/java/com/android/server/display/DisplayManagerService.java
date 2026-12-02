@@ -808,6 +808,12 @@ public final class DisplayManagerService extends SystemService {
 
 
         mHandler.post(mExternalPositionPollRunnable);
+
+        new OpenfdeDisplayModeClient(mHandler, mode -> {
+            if (SystemProperties.getBoolean("persist.openfde.auto_resolution", true)) {
+                setUserPreferredDisplayModeInternal(Display.DEFAULT_DISPLAY, mode);
+            }
+        }).start();
     }
 
     private final Runnable mExternalPositionPollRunnable = new Runnable() {
