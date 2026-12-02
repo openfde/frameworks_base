@@ -52,6 +52,16 @@ final class OpenfdeDisplayModeClient {
             Slog.i(TAG, "HWC requests display mode " + width + "x" + height + "@" + refreshRate);
             mHandler.post(() -> mApplier.apply(new Display.Mode(width, height, refreshRate)));
         }
+
+        @Override
+        public int getInterfaceVersion() {
+            return IOpenfdeDisplayCallback.VERSION;
+        }
+
+        @Override
+        public String getInterfaceHash() {
+            return IOpenfdeDisplayCallback.HASH;
+        }
     };
 
     OpenfdeDisplayModeClient(Handler handler, ModeApplier applier) {
