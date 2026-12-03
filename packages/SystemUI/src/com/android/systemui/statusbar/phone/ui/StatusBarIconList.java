@@ -20,6 +20,7 @@ import static com.android.systemui.statusbar.phone.ui.StatusBarIconController.TA
 
 import android.annotation.NonNull;
 import android.annotation.Nullable;
+import android.util.Log;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.systemui.statusbar.phone.StatusBarIconHolder;
@@ -32,6 +33,8 @@ import java.util.stream.Collectors;
 
 /** A class holding the list of all the system icons that could be shown in the status bar. */
 public class StatusBarIconList {
+    private static final String TAG = "StatusBarIconList";
+
     private final ArrayList<Slot> mSlots = new ArrayList<>();
     private final List<Slot> mViewOnlySlots = Collections.unmodifiableList(mSlots);
 
@@ -115,6 +118,12 @@ public class StatusBarIconList {
     }
 
     private int findOrInsertSlot(String slot) {
+        if (slot == null) {
+            // Never keep an unnamed slot in the list: every later lookup compares names and would
+            // crash on it. Log the caller so the source of the null name can be fixed.
+            Log.wtf(TAG, "findOrInsertSlot: null slot name, using an empty one", new Throwable());
+            slot = "";
+        }
         final int N = mSlots.size();
         for (int i = 0; i < N; i++) {
             Slot item = mSlots.get(i);
@@ -150,6 +159,13 @@ public class StatusBarIconList {
         private ArrayList<StatusBarIconHolder> mSubSlots;
 
         public Slot(String name, StatusBarIconHolder iconHolder) {
+            if (name == null) {
+                // A null slot name used to be stored as is, and then crashed every later lookup in
+                // findOrInsertSlot (item.getName().equals(...)), taking the whole status bar with
+                // it. Keep the slot usable and log who does it so the caller can be fixed.
+                Log.wtf(TAG, "Slot created with a null name, using an empty one", new Throwable());
+                name = "";
+            }
             mName = name;
             mHolder = iconHolder;
         }

@@ -501,7 +501,15 @@ class DesktopTasksController(
             override fun performTaskSwitch(displayId: Int, direction: Int) {
                 mainExecutor.execute { performKeyboardTaskSwitch(displayId, direction) }
             }
+
+            // While overview is open Ctrl+Left/Right belongs to the launcher: it switches desk
+            // thumbnails there, exactly like clicking one.
+            override fun isOverviewVisible(displayId: Int): Boolean =
+                shellController.isOverviewVisible(displayId)
         }
+
+    // Bounds the presented task surface is being kept at while overview is on screen.
+    private val overviewPresentedTargets = HashMap<Int, Rect>()
 
     // Stable ring session for Ctrl+Left/Right cycling: keeps a fixed item order while the user
     // walks the ring, so the recents/MRU reorder triggered by each switch does not change the
@@ -1691,6 +1699,13 @@ class DesktopTasksController(
         if (lockTaskChangeListener.isTaskLocked) {
             return false
         }
+        // 概览正把这个全屏窗口呈现在卡片上（showTaskInOverview 挪了它的 surface，报告的 bounds
+        // 就落在 desk 区域里）。这时把它移进 desk 会把它从"独立全屏窗口"变成 desk 窗口，卡片
+        // 随之消失，所以呈现期间一律拒绝。
+        if (DesktopOverviewPresentation.isPresented(taskId)) {
+            logW("moveTaskToDesk: task=%d is presented in overview, ignoring", taskId)
+            return false
+        }
         val runningTask = shellTaskOrganizer.getRunningTaskInfo(taskId)
         if (runningTask != null) {
             return moveRunningTaskToDesk(
@@ -1803,6 +1818,140 @@ class DesktopTasksController(
         return true
     }
 
+    /**
+     * Moves the running task to another desk without activating that desk.
+     *
+     * The task keeps its current bounds. Returns true if the move transition was started.
+     */
+    fun moveTaskToDeskWithoutActivation(taskId: Int, deskId: Int): Boolean {
+        if (lockTaskChangeListener.isTaskLocked) {
+            return false
+        }
+        val task = shellTaskOrganizer.getRunningTaskInfo(taskId) ?: return false
+        val repository = userRepositories.getProfile(task.userId)
+        if (deskId !in repository.getAllDeskIds()) {
+            return false
+        }
+        if (repository.getDeskIdForTask(taskId) == deskId) {
+            return false
+        }
+        val targetDisplayId = repository.getDisplayForDesk(deskId)
+        if (targetDisplayId == INVALID_DISPLAY) {
+            return false
+        }
+        val taskBounds = Rect(task.configuration.windowConfiguration.bounds)
+        val wct = WindowContainerTransaction()
+        desksOrganizer.moveTaskToDesk(wct, deskId, task)
+        if (!taskBounds.isEmpty()) {
+            wct.setBounds(task.token, taskBounds)
+        }
+        val transition = transitions.startTransition(TRANSIT_CHANGE, wct, null)
+        desksTransitionObserver.addPendingTransition(
+            DeskTransition.AddTaskToDesk(
+                token = transition,
+                userId = task.userId,
+                displayId = targetDisplayId,
+                deskId = deskId,
+                taskId = taskId,
+                taskBounds = taskBounds,
+                minimized = false,
+            )
+        )
+        return true
+    }
+
+    /**
+     * Presents the fullscreen task [taskId] as a window at [bounds] while overview is on screen.
+     *
+     * A fullscreen task owns the whole display, which is not what overview wants: it shows one
+     * fullscreen window at a time, centred and smaller than the screen. The task must stay a
+     * fullscreen task though - turning it into a freeform window makes the desk controller adopt it
+     * into a desk - so overview moves the task surface itself for as long as it is on screen and
+     * [restoreTaskFromOverview] puts it back.
+     *
+     * Input is blocked on the presented surface: while the window is presented, taps belong to the
+     * launcher that hosts the desk strip and the desk behind it.
+     *
+     * @return true when the window was presented.
+     */
+    fun showTaskInOverview(taskId: Int, bounds: Rect): Boolean {
+        if (bounds.isEmpty) {
+            logW("showTaskInOverview: empty bounds for task=%d", taskId)
+            return false
+        }
+        val task = shellTaskOrganizer.getRunningTaskInfo(taskId)
+        if (task == null) {
+            logW("showTaskInOverview: task=%d not found", taskId)
+            return false
+        }
+        if (task.parentTaskId != INVALID_TASK_ID) {
+            logW("showTaskInOverview: task=%d is not a fullscreen task", taskId)
+            return false
+        }
+        if (!applyOverviewPresentation(task, bounds)) {
+            return false
+        }
+        overviewPresentedTargets[taskId] = Rect(bounds)
+        // Tell the desk bookkeeping to leave this task alone while it is presented: the surface
+        // transform changes the reported task bounds, which would otherwise be read as "the window
+        // moved into a desk" and would turn the task into a freeform desk window.
+        DesktopOverviewPresentation.markPresented(taskId)
+        logV("showTaskInOverview taskId=%d bounds=%s", taskId, bounds)
+        return true
+    }
+
+    /**
+     * Moves and scales the surface of [task] to [bounds], and blocks its input for as long as it is
+     * presented (taps belong to the launcher behind it).
+     *
+     * @return true when the surface was known and the transform was applied.
+     */
+    private fun applyOverviewPresentation(task: RunningTaskInfo, bounds: Rect): Boolean {
+        val leash = shellTaskOrganizer.getTaskLeash(task.taskId)
+        if (leash == null) {
+            logW("applyOverviewPresentation: no surface for task=%d", task.taskId)
+            return false
+        }
+        val source = Rect(task.configuration.windowConfiguration.bounds)
+        if (source.isEmpty || bounds.isEmpty) {
+            logW("applyOverviewPresentation: empty bounds for task=%d", task.taskId)
+            return false
+        }
+        val scaleX = bounds.width().toFloat() / source.width()
+        val scaleY = bounds.height().toFloat() / source.height()
+        val transaction = SurfaceControl.Transaction()
+        transaction.setPosition(
+            leash,
+            bounds.left - source.left * scaleX,
+            bounds.top - source.top * scaleY,
+        )
+        transaction.setMatrix(leash, scaleX, 0f, 0f, scaleY)
+        transaction.apply()
+        return true
+    }
+
+    /** 最近移动到前台的任务；launcher 用它决定概览打开时选中哪张卡。 */
+    fun getFrontTaskId(): Int = DesktopOverviewPresentation.frontTaskId
+
+    /** 最近移动到前台的任务所属桌面；不是 desk 窗口时返回 -1。 */
+    fun getFrontDeskId(): Int = DesktopOverviewPresentation.frontDeskId
+
+    /** Puts the fullscreen task [taskId] back its full screen presentation. */
+    fun restoreTaskFromOverview(taskId: Int) {
+        overviewPresentedTargets.remove(taskId)
+        DesktopOverviewPresentation.clearPresented(taskId)
+        val leash = shellTaskOrganizer.getTaskLeash(taskId)
+        if (leash == null) {
+            logW("restoreTaskFromOverview: no surface for task=%d", taskId)
+            return
+        }
+        val transaction = SurfaceControl.Transaction()
+        transaction.setPosition(leash, 0f, 0f)
+        transaction.setMatrix(leash, 1f, 0f, 0f, 1f)
+        transaction.apply()
+        logV("restoreTaskFromOverview taskId=%d", taskId)
+    }
+
     /** Moves a running task to desktop. */
     private fun moveRunningTaskToDesk(
         task: RunningTaskInfo,
@@ -1832,7 +1981,20 @@ class DesktopTasksController(
             )
 
         val runOnTransitStart =
-            addDeskActivationWithMovingTaskChanges(deskId, wct, task, transitionSource)
+            if (shellController.isOverviewVisible(displayId)) {
+                // 概览（launcher）在前台时把窗口挪进另一个 desk，只是改它的归属：
+                // 如果顺带把目标 desk 激活到前台，desk 里的真实窗口会盖在概览上面。
+                logV(
+                    "moveRunningTaskToDesk taskId=%d deskId=%d while overview is visible," +
+                        " keeping the desk in the background",
+                    task.taskId,
+                    deskId,
+                )
+                addMoveToDeskTaskChanges(wct = wct, task = task, deskId = deskId)
+                null
+            } else {
+                addDeskActivationWithMovingTaskChanges(deskId, wct, task, transitionSource)
+            }
 
         val transition: IBinder
         if (targetTransition != null) {
@@ -5860,6 +6022,18 @@ class DesktopTasksController(
         handler.postDelayed(hideDeskSwitchToast, DESK_SWITCH_TOAST_DURATION_MS)
     }
 
+    /**
+     * 记录"前台就是该 desk"，供 launcher 的 desk 概览选卡用。
+     *
+     * 切 desk 时没有 task 被移到前台，只有 desk 被激活，所以不能靠 onTaskMovingToFront。
+     * 所有切桌入口都必须调用它：IPC 的 [activateDesk]（launcher/任务栏点卡）、键盘切桌
+     * [activatePreviousDesk]/[activateNextDesk]、带横向动画的 [switchDeskWithAnimation]。
+     */
+    private fun recordFrontDesk(deskId: Int) {
+        DesktopOverviewPresentation.setFrontTask(INVALID_TASK_ID, deskId)
+        logD("front desk recorded as %d", deskId)
+    }
+
     /** Activates the desk at the given index if it exists. */
     fun activatePreviousDesk(displayId: Int, userId: Int, enterReason: EnterReason) {
         val validDisplay =
@@ -5896,6 +6070,7 @@ class DesktopTasksController(
                 enterReason = enterReason,
             )
         logV("activatePreviousDesk from deskId=%d to deskId=%d", activeDeskId, destinationDeskId)
+        recordFrontDesk(destinationDeskId)
         maybeShowDeskSwitchToast(destinationDeskId, userId)
         val transition =
             deskSwitchTransitionHandler.startTransition(
@@ -5944,6 +6119,7 @@ class DesktopTasksController(
                 enterReason = enterReason,
             )
         logV("activateNextDesk from deskId=%d to deskId=%d", activeDeskId, destinationDeskId)
+        recordFrontDesk(destinationDeskId)
         maybeShowDeskSwitchToast(destinationDeskId, userId)
         val transition =
             deskSwitchTransitionHandler.startTransition(
@@ -5973,6 +6149,7 @@ class DesktopTasksController(
             return
         }
         logV("switchDeskWithAnimation from deskId=%d to deskId=%d", activeDeskId, deskId)
+        recordFrontDesk(deskId)
         maybeShowDeskSwitchToast(deskId, userId)
         val wct = WindowContainerTransaction()
         val runOnTransitStart =
@@ -6034,24 +6211,25 @@ class DesktopTasksController(
                 },
         )
 
-        // Fullscreen (not freeform-on-a-desk) standard tasks, in taskbar strip order: the taskbar
-        // shows older tasks to the left and the most recent one to the right, which is the reverse
-        // of the getTasks() recency order.
-        val fullscreenTaskIds =
-            runningTasks
-                .filter { task ->
-                    task.getActivityType() == ACTIVITY_TYPE_STANDARD &&
-                        task.getWindowingMode() == WINDOWING_MODE_FULLSCREEN &&
-                        task.parentTaskId == INVALID_TASK_ID
-                }
-                .map { it.taskId }
-                .reversed()
+        // Fullscreen (not freeform-on-a-desk) standard tasks. [fullscreenTaskIds] is ordered the
+        // way the desk strip shows them (oldest task first): the overview strip lists desks first
+        // and then the fullscreen windows by task id, so the ring below has to match it (see
+        // DeskStripModel.build in the launcher). The recency order is only used by the home
+        // shortcut, which mirrors Alt+Tab.
+        val fullscreenTasks =
+            runningTasks.filter { task ->
+                task.getActivityType() == ACTIVITY_TYPE_STANDARD &&
+                    task.getWindowingMode() == WINDOWING_MODE_FULLSCREEN &&
+                    task.parentTaskId == INVALID_TASK_ID
+            }
+        val fullscreenTaskIds = fullscreenTasks.map { it.taskId }.sorted()
+        val fullscreenTaskIdsByRecency = fullscreenTasks.map { it.taskId }
         Log.d(TAG, "performKeyboardTaskSwitch: fullscreenTaskIds=$fullscreenTaskIds")
 
-        // All desks of this display, ordered left to right by desk position.
+        // All desks of this display, ordered exactly like the desk strip numbers them: by desk id,
+        // which grows with creation, so the oldest desk is the leftmost card.
         val deskIds = repository.getDeskIds(displayId)
-        val orderedDeskIds =
-            deskIds.sortedBy { repository.getDeskPosition(it) ?: Int.MAX_VALUE }
+        val orderedDeskIds = deskIds.sorted()
         Log.d(TAG, "performKeyboardTaskSwitch: deskIds=$deskIds orderedDeskIds=$orderedDeskIds")
 
         // Figure out the current item: a focused fullscreen task wins over the active desk.
@@ -6078,13 +6256,15 @@ class DesktopTasksController(
         if (
             focusedActivityType == ACTIVITY_TYPE_HOME &&
                 pendingHomeShortcut &&
-                fullscreenTaskIds.isNotEmpty()
+                fullscreenTaskIdsByRecency.isNotEmpty()
         ) {
+            // Alt+Tab semantics: most recently used first, so this keeps using the recency order
+            // and not the strip order.
             val homeTarget =
                 if (direction == DIRECTION_NEXT) {
-                    fullscreenTaskIds.last()
+                    fullscreenTaskIdsByRecency.first()
                 } else {
-                    fullscreenTaskIds.first()
+                    fullscreenTaskIdsByRecency.last()
                 }
             pendingHomeShortcut = false
             // Reset the stable ring session so the next press re-orders around the new state.
@@ -6140,7 +6320,10 @@ class DesktopTasksController(
         // every time a task is brought to the front, which would otherwise make the cycle order
         // jump around. Only (re)build the order when the display/user changes or the current
         // anchor is no longer one of the candidates.
-        val candidates: List<Int> = fullscreenTaskIds + orderedDeskIds
+        // Ring order = desk strip order: desks first (left to right), then the fullscreen windows.
+        // Keeping the two in sync is what makes Ctrl+Left/Right outside overview walk the same
+        // sequence the strip shows.
+        val candidates: List<Int> = orderedDeskIds + fullscreenTaskIds
         val ring: List<Int> =
             if (
                 ringSessionDisplayId == displayId &&
@@ -6381,6 +6564,7 @@ class DesktopTasksController(
                 logW("Request to activate desk=%d but desk not found for user=%d", deskId, userId)
                 return
             }
+            recordFrontDesk(deskId)
             if (
                 taskIdToReorderToFront != null &&
                     repository.getDeskIdForTask(taskIdToReorderToFront) != deskId
@@ -7492,7 +7676,36 @@ class DesktopTasksController(
 
     /** Called when a task's info changes. */
     fun onTaskInfoChanged(taskInfo: RunningTaskInfo) {
+        // 全屏窗口（不属于任何 desk）成为可见时，记录它就是"前台窗口"。
+        // 这样 launcher 从全屏应用打开概览时能选中对应的全屏卡片。
         val repository = userRepositories.getProfile(taskInfo.userId)
+        // 只有真正的应用窗口才算"前台窗口"：
+        // - activityType == STANDARD 排除容器 root（activityType 为 undefined，例如 taskId=1）
+        //   和 home（launcher 自己）；
+        // - isActiveTask 排除属于某个 desk 的窗口，那些由 onTaskMovingToFront/activateDesk 报告；
+        // - 剩下全屏、可见的那个就是用户看到的窗口。
+        if (taskInfo.isVisible
+            && taskInfo.windowingMode == WINDOWING_MODE_FULLSCREEN
+            && taskInfo.activityType == ACTIVITY_TYPE_STANDARD
+            && !repository.isActiveTask(taskInfo.taskId)
+        ) {
+            // 记录下来的是**叶子窗口**的 task id：launcher 的页面是按窗口 task 建的，
+            // 记成包着窗口的 root task（例如 348 而窗口是 351）会永远匹配不到页。
+            val leafTaskId = getLeafTaskId(taskInfo.taskId)
+            DesktopOverviewPresentation.setFrontTask(leafTaskId, INVALID_TASK_ID)
+            logD(
+                "onTaskInfoChanged: front fullscreen task recorded as task=%d" +
+                    " activityType=%d leaf=%d",
+                taskInfo.taskId,
+                taskInfo.activityType,
+                leafTaskId,
+            )
+        }
+        // Keep a window presented in overview where it was put: surface transforms are lost when
+        // the task is transformed by anything else (relayout, animation, ...).
+        overviewPresentedTargets[taskInfo.taskId]?.let { target ->
+            applyOverviewPresentation(taskInfo, target)
+        }
         val inImmersive = repository.isTaskInFullImmersiveState(taskInfo.taskId)
         val requestingImmersive = taskInfo.requestingImmersive
         if (
@@ -7514,6 +7727,26 @@ class DesktopTasksController(
                 DesktopImmersiveController.ExitReason.APP_NOT_IMMERSIVE,
             )
         }
+    }
+
+    /**
+     * 把 [rootTaskId] 沿子任务链一路走到底，返回最底层窗口 task 的 id；它没有子任务时返回自身。
+     *
+     * launcher 的每个概览页是按窗口 task 建的，而 [onTaskInfoChanged] 报告上来的可能是包着这个
+     * 窗口的 root task（例如 root=348 而窗口是 351），直接记 root 会让 launcher 永远匹配不到页。
+     * 一个 root 下有多个子任务时取最近活跃的那个；层数异常时最多下探 [MAX_TASK_LEAF_DEPTH] 层。
+     */
+    private fun getLeafTaskId(rootTaskId: Int): Int {
+        var leafTaskId = rootTaskId
+        repeat(MAX_TASK_LEAF_DEPTH) {
+            val child = shellTaskOrganizer
+                .getRunningTasks()
+                .filter { it.parentTaskId == leafTaskId }
+                .maxByOrNull { it.lastActiveTime }
+                ?: return leafTaskId
+            leafTaskId = child.taskId
+        }
+        return leafTaskId
     }
 
     private fun dump(pw: PrintWriter, prefix: String) {
@@ -7615,6 +7848,43 @@ class DesktopTasksController(
         override fun moveTaskToDesk(taskId: Int, deskId: Int) {
             executeRemoteCallWithTaskPermission(controller, "moveTaskToDesk") { c ->
                 c.moveTaskToDesk(taskId,deskId,transitionSource = ADB_COMMAND)
+            }
+        }
+
+        override fun moveTaskToDeskWithoutActivation(taskId: Int, deskId: Int): Boolean {
+            val result = java.util.concurrent.atomic.AtomicBoolean(false)
+            executeRemoteCallWithTaskPermission(
+                controller,
+                "moveTaskToDeskWithoutActivation",
+                java.util.function.Consumer<DesktopTasksController> { c ->
+                    result.set(c.moveTaskToDeskWithoutActivation(taskId, deskId))
+                },
+                true,
+            )
+            return result.get()
+        }
+
+        override fun showTaskInOverview(taskId: Int, bounds: Rect): Boolean {
+            val result = java.util.concurrent.atomic.AtomicBoolean(false)
+            executeRemoteCallWithTaskPermission(
+                controller,
+                "showTaskInOverview",
+                java.util.function.Consumer<DesktopTasksController> { c ->
+                    result.set(c.showTaskInOverview(taskId, bounds))
+                },
+                true,
+            )
+            return result.get()
+        }
+
+        // IDesktopModeImpl 是文件级的嵌套类，没有外部实例引用，所以直接读全局的前台窗口记录。
+    override fun getFrontTaskId(): Int = DesktopOverviewPresentation.frontTaskId
+
+    override fun getFrontDeskId(): Int = DesktopOverviewPresentation.frontDeskId
+
+    override fun restoreTaskFromOverview(taskId: Int) {
+            executeRemoteCallWithTaskPermission(controller, "restoreTaskFromOverview") { c ->
+                c.restoreTaskFromOverview(taskId)
             }
         }
 
@@ -7838,6 +8108,9 @@ class DesktopTasksController(
 
         private const val TAG = "DesktopTasksController"
         private const val DESK_SWITCH_TOAST_DURATION_MS = 1200L
+
+        /** 找前台窗口的叶子任务时最多下探的层数，防止任务树异常时死循环。 */
+        private const val MAX_TASK_LEAF_DEPTH = 8
 
         const val TASK_SWITCH_SERVICE = "TASK_SWITCH"
         const val DIRECTION_PREVIOUS = -1

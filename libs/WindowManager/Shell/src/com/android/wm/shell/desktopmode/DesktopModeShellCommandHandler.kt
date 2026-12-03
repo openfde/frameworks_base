@@ -58,6 +58,7 @@ class DesktopModeShellCommandHandler(
         }
         return when (args[0]) {
             "moveTaskToDesk" -> runMoveTaskToDesk(args, pw)
+            "moveToFullscreen" -> runMoveToFullscreen(args, pw)
             "moveToNextDisplay" -> runMoveToNextDisplay(args, pw)
             "createDesk" -> runCreateDesk(args, pw)
             "activateDesk" -> runActivateDesk(args, pw)
@@ -111,6 +112,23 @@ class DesktopModeShellCommandHandler(
         controller
             .get()
             .moveTaskToDesk(taskId = taskId, deskId = deskId, transitionSource = ADB_COMMAND)
+        return true
+    }
+
+    private fun runMoveToFullscreen(args: Array<String>, pw: PrintWriter): Boolean {
+        if (args.size < 2) {
+            pw.println("Error: task id should be provided as arguments")
+            return false
+        }
+        val taskId =
+            try {
+                args[1].toInt()
+            } catch (e: NumberFormatException) {
+                pw.println("Error: task id should be an integer")
+                return false
+            }
+        pw.println("moveToFullscreen taskId=$taskId")
+        controller.get().moveToFullscreen(taskId, transitionSource = ADB_COMMAND)
         return true
     }
 
@@ -333,6 +351,11 @@ class DesktopModeShellCommandHandler(
         pw.println(
             "$prefix  Move a task with given id to the given desk and activate it. " +
                 "TaskId 0 means focused task on the default display."
+        )
+        pw.println("$prefix moveToFullscreen <taskId>")
+        pw.println(
+            "$prefix  Move a task out of its desk and back to a fullscreen task. Useful to " +
+                "recover a window that ended up as a freeform window."
         )
         pw.println("$prefix moveToNextDisplay <taskId>")
         pw.println("$prefix  Move a task with given id to next display.")
