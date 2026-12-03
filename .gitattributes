@@ -1,0 +1,2 @@
+# Keep the helper scripts executable on Linux checkouts regardless of core.autocrlf.
+docs/FDE-patch-desc/tools/*.sh text eol=lf

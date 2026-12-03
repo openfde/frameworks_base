@@ -13054,6 +13054,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
      * @see #onApplyWindowInsets(WindowInsets)
      */
     public void setOnApplyWindowInsetsListener(OnApplyWindowInsetsListener listener) {
+        com.android.internal.policy.DesktopInsetsLog.logApi(
+                "setOnApplyWindowInsetsListener(set=" + (listener != null) + ")", this);
         getListenerInfo().mOnApplyWindowInsetsListener = listener;
     }
 
@@ -13965,6 +13967,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
      * @see #setSystemUiVisibility(int)
      */
     public void setFitsSystemWindows(boolean fitSystemWindows) {
+        com.android.internal.policy.DesktopInsetsLog.logApi(
+                "setFitsSystemWindows(" + fitSystemWindows + ")", this);
         setFlags(fitSystemWindows ? FITS_SYSTEM_WINDOWS : 0, FITS_SYSTEM_WINDOWS);
     }
 
@@ -29507,6 +29511,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback,
      */
     @Deprecated
     public void setSystemUiVisibility(int visibility) {
+        com.android.internal.policy.DesktopInsetsLog.logApi(
+                "setSystemUiVisibility(0x" + Integer.toHexString(visibility) + ")", this);
         if (visibility != mSystemUiVisibility) {
             mSystemUiVisibility = visibility;
             if (mParent != null && mAttachInfo != null && !mAttachInfo.mRecomputeGlobalAttributes) {

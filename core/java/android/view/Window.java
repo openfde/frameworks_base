@@ -1302,6 +1302,16 @@ public abstract class Window {
      * @see #clearFlags
      */
     public void addFlags(int flags) {
+        if ((flags & (WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                | WindowManager.LayoutParams.FLAG_LAYOUT_INSET_DECOR
+                | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+                | WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS
+                | WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS
+                | WindowManager.LayoutParams.FLAG_FULLSCREEN)) != 0) {
+            com.android.internal.policy.DesktopInsetsLog.logApi(
+                    "addFlags(" + com.android.internal.policy.DesktopInsetsLog.windowFlags(flags)
+                            + ")", null);
+        }
         setFlags(flags, flags);
     }
 

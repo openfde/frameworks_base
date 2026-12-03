@@ -91,6 +91,7 @@ import android.view.PendingInsetsController;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
+import android.view.ViewParent;
 import android.view.ViewRootImpl;
 import android.view.ViewStub;
 import android.view.ViewTreeObserver;
@@ -264,6 +265,13 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
     private Insets mLastBackgroundInsets = Insets.NONE;
     private boolean mDrawLegacyNavigationBarBackground;
     private boolean mDrawLegacyNavigationBarBackgroundHandled;
+
+    /**
+     * Whether {@link #onApplyWindowInsets} ran for the current dispatch. When an app installs its own
+     * {@code OnApplyWindowInsetsListener} on the decor view, {@link View#dispatchApplyWindowInsets}
+     * calls that listener instead and this stays false.
+     */
+    private boolean mOnApplyWindowInsetsDispatched;
 
     private PendingInsetsController mPendingInsetsController = new PendingInsetsController();
 
@@ -946,7 +954,31 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
     }
 
     @Override
+    public WindowInsets dispatchApplyWindowInsets(WindowInsets insets) {
+        mOnApplyWindowInsetsDispatched = false;
+        final WindowInsets result = super.dispatchApplyWindowInsets(insets);
+        if (mOnApplyWindowInsetsDispatched) {
+            return result;
+        }
+        // The app installed an OnApplyWindowInsetsListener on the decor view, so
+        // View#dispatchApplyWindowInsets called that listener instead of
+        // DecorView#onApplyWindowInsets, and the caption bar handling of the decoration did not run.
+        // Such an app does not reserve the caption bar (it does not even know about it), so run the
+        // decoration handling here to keep the content below the caption bar.
+        if (DesktopModeCompatUtils.isCaptionInsetListenerEnabled()
+                && insets != null
+                && (((insets.getForceConsumingTypes() & WindowInsets.Type.captionBar()) != 0)
+                        || insets.isForceConsumingOpaqueCaptionBar())) {
+            DesktopInsetsLog.d("caption inset dispatch replaced by an app listener, running the"
+                    + " decoration handling through updateColorViews");
+            updateColorViews(insets, false);
+        }
+        return result;
+    }
+
+    @Override
     public WindowInsets onApplyWindowInsets(WindowInsets insets) {
+        mOnApplyWindowInsetsDispatched = true;
         final WindowManager.LayoutParams attrs = mWindow.getAttributes();
         mFloatingInsets.setEmpty();
         if ((attrs.flags & FLAG_LAYOUT_IN_SCREEN) == 0) {
@@ -1179,26 +1211,35 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
             consumingTypes |= WindowInsets.Type.captionBar();
         }
 
-        final Insets consumedInsets = mLastInsets != null
+        Insets consumedInsets = mLastInsets != null
                 ? mLastInsets.getInsets(consumingTypes) : Insets.NONE;
 
-        if (mContentRoot != null
-                && mContentRoot.getLayoutParams() instanceof MarginLayoutParams) {
-            MarginLayoutParams lp = (MarginLayoutParams) mContentRoot.getLayoutParams();
-            if (lp.topMargin != consumedInsets.top || lp.rightMargin != consumedInsets.right
-                    || lp.bottomMargin != consumedInsets.bottom || lp.leftMargin !=
-                    consumedInsets.left) {
-                lp.topMargin = consumedInsets.top;
-                lp.rightMargin = consumedInsets.right;
-                lp.bottomMargin = consumedInsets.bottom;
-                lp.leftMargin = consumedInsets.left;
-                mContentRoot.setLayoutParams(lp);
+        // Window decoration caption bar: it is reserved by the framework as padding of the window
+        // content and kept out of the insets an app can read, so its height comes from the view root.
+        // Only the decor view of the window reserves it: a DecorView that an app nested in its own
+        // hierarchy receives insets the outer decor already consumed, so it would reserve it twice.
+        final int captionTop = (consumingCaptionBar || consumingOpaqueCaptionBar)
+                && viewRoot != null && getParent() == viewRoot
+                ? viewRoot.getDesktopCaptionInsetTop() : 0;
+        if (captionTop > 0) {
+            consumedInsets = Insets.of(consumedInsets.left, consumedInsets.top + captionTop,
+                    consumedInsets.right, consumedInsets.bottom);
+        }
 
-                if (insets == null) {
-                    // The insets have changed, but we're not currently in the process
-                    // of dispatching them.
-                    requestApplyInsets();
-                }
+        DesktopInsetsLog.logDecorConsumption(attrs.getTitle(), attrs.flags,
+                decorFitsSystemWindows, fullscreen, sysUiVisibility, consumingTypes,
+                consumedInsets, mLastInsets, mContentRoot, mLastTopInset);
+
+        // Some apps (e.g. those wrapping the content in a swipe-back container) re-parent the content
+        // root into a container of their own, and such containers frequently lay their children out
+        // without honoring LayoutParams margins. Apply the insets to the outermost view hosting the
+        // content root instead, so they cannot be swallowed.
+        final View insetTarget = DesktopModeCompatUtils.isCaptionInsetTargetEnabled()
+                ? findInsetTargetView() : mContentRoot;
+        if (insetTarget != null) {
+            applyConsumedInsets(insetTarget, consumedInsets, insets);
+            if (insetTarget != mContentRoot) {
+                applyConsumedInsets(mContentRoot, Insets.NONE, insets);
             }
             if (insets != null && !Insets.NONE.equals(consumedInsets)) {
                 insets = insets.inset(consumedInsets);
@@ -1213,6 +1254,54 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
         updateBackgroundDrawable();
 
         return insets;
+    }
+
+    /**
+     * Returns the view the consumed insets should be applied to as margins.
+     *
+     * <p>Normally that is {@link #mContentRoot}. However, an app is free to move the content root
+     * into a container of its own; when that happens the outermost view of that container that is a
+     * direct child of this DecorView is used instead, so that containers which ignore
+     * {@link MarginLayoutParams} on layout cannot swallow the insets.
+     */
+    @Nullable
+    private View findInsetTargetView() {
+        View target = mContentRoot;
+        while (target != null) {
+            final ViewParent parent = target.getParent();
+            if (parent == this) {
+                return target;
+            }
+            if (!(parent instanceof View)) {
+                // The content root is not part of this DecorView (yet/anymore); keep legacy behavior.
+                return mContentRoot;
+            }
+            target = (View) parent;
+        }
+        return mContentRoot;
+    }
+
+    /** Applies {@code consumedInsets} as margins of {@code view}, when it supports margins. */
+    private void applyConsumedInsets(@Nullable View view, @NonNull Insets consumedInsets,
+            @Nullable WindowInsets insets) {
+        if (view == null || !(view.getLayoutParams() instanceof MarginLayoutParams)) {
+            return;
+        }
+        final MarginLayoutParams lp = (MarginLayoutParams) view.getLayoutParams();
+        if (lp.topMargin != consumedInsets.top || lp.rightMargin != consumedInsets.right
+                || lp.bottomMargin != consumedInsets.bottom
+                || lp.leftMargin != consumedInsets.left) {
+            lp.topMargin = consumedInsets.top;
+            lp.rightMargin = consumedInsets.right;
+            lp.bottomMargin = consumedInsets.bottom;
+            lp.leftMargin = consumedInsets.left;
+            view.setLayoutParams(lp);
+
+            if (insets == null) {
+                // The insets have changed, but we're not currently in the process of dispatching.
+                requestApplyInsets();
+            }
+        }
     }
 
     /**

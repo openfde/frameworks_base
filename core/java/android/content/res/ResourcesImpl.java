@@ -295,6 +295,21 @@ public class ResourcesImpl {
             throws NotFoundException {
         boolean found = mAssets.getResourceValue(id, 0, outValue, resolveRefs);
         if (found) {
+            if (com.android.internal.policy.DesktopModeCompatUtils.shouldZeroStatusBarHeight(
+                    id, mConfiguration)) {
+                final int replacement = com.android.internal.policy.DesktopModeCompatUtils
+                        .getStatusBarHeightReplacement();
+                outValue.type = TypedValue.TYPE_DIMENSION;
+                outValue.data = (Math.max(0, replacement) << TypedValue.COMPLEX_MANTISSA_SHIFT)
+                        | TypedValue.COMPLEX_UNIT_PX;
+            }
+            if (id == com.android.internal.R.dimen.status_bar_height
+                    || id == com.android.internal.R.dimen.status_bar_height_portrait
+                    || id == com.android.internal.R.dimen.status_bar_height_landscape
+                    || id == com.android.internal.R.dimen.status_bar_height_default) {
+                com.android.internal.policy.DesktopInsetsLog.logDimenLookup(id, mConfiguration,
+                        outValue.type, outValue.data);
+            }
             return;
         }
         throw new NotFoundException("Resource ID #0x" + Integer.toHexString(id));

@@ -180,6 +180,7 @@ import android.graphics.FrameInfo;
 import android.graphics.HardwareRenderer;
 import android.graphics.HardwareRenderer.FrameDrawingCallback;
 import android.graphics.HardwareRendererObserver;
+import android.graphics.Insets;
 import android.graphics.Matrix;
 import android.graphics.Paint;
 import android.graphics.PixelFormat;
@@ -954,6 +955,13 @@ public final class ViewRootImpl implements ViewParent,
             = new ViewTreeObserver.InternalInsetsInfo();
 
     private WindowInsets mLastWindowInsets;
+
+    /**
+     * Height of the window decoration caption bar of this window, or 0 when there is none. It is
+     * kept out of the insets an app can read and handed to {@code DecorView} instead, which reserves
+     * it as padding of the window content.
+     */
+    private int mDesktopCaptionInsetTop;
 
     /**
      * Used to store the last calculated synchronized insets in
@@ -3758,6 +3766,11 @@ public final class ViewRootImpl implements ViewParent,
         m.postTranslate(-mAttachInfo.mWindowLeft, -mAttachInfo.mWindowTop);
     }
 
+    /** Height of the window decoration caption bar of this window, or 0 when there is none. */
+    public int getDesktopCaptionInsetTop() {
+        return mDesktopCaptionInsetTop;
+    }
+
     /* package */ WindowInsets getWindowInsets(boolean forceConstruct) {
         if (mLastWindowInsets != null && !forceConstruct) {
             return mLastWindowInsets;
@@ -3776,6 +3789,31 @@ public final class ViewRootImpl implements ViewParent,
                 if (!diffString.isEmpty()) {
                     Log.d(mTag, "WindowInsets changed: " + diffString);
                 }
+            }
+            // Window decoration caption bar: the framework reserves it as padding of the window
+            // content (see DecorView#updateColorViews), so it is kept for the decoration only. An
+            // app must not reserve it itself, and must not mistake it for the status bar height
+            // either - which is why it cannot read it back from the insets.
+            final int desktopCaptionTop =
+                    insets.getInsetsIgnoringVisibility(WindowInsets.Type.captionBar()).top;
+            final boolean frameworkConsumesCaption =
+                    (insets.getForceConsumingTypes() & WindowInsets.Type.captionBar()) != 0
+                            || insets.isForceConsumingOpaqueCaptionBar();
+            mDesktopCaptionInsetTop = frameworkConsumesCaption ? desktopCaptionTop : 0;
+            if (mDesktopCaptionInsetTop > 0
+                    && com.android.internal.policy.DesktopModeCompatUtils
+                            .isCaptionInsetFrameworkOnly()) {
+                insets = new WindowInsets.Builder(insets)
+                        .setInsets(WindowInsets.Type.captionBar(), Insets.NONE)
+                        .setInsetsIgnoringVisibility(WindowInsets.Type.captionBar(), Insets.NONE)
+                        .build();
+            }
+            if (com.android.internal.policy.DesktopInsetsLog.isEnabled()) {
+                com.android.internal.policy.DesktopInsetsLog.logWindowInsets(mTag,
+                        mWindowAttributes.type, mWindowAttributes.flags,
+                        mWindowAttributes.privateFlags, mWindowAttributes.layoutInDisplayCutoutMode,
+                        (mWindowAttributes.systemUiVisibility
+                                | mWindowAttributes.subtreeSystemUiVisibility), insets, null);
             }
             mAttachInfo.mContentInsets.set(insets.getSystemWindowInsets().toRect());
             mAttachInfo.mStableInsets.set(insets.getStableInsets().toRect());

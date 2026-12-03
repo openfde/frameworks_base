@@ -4018,6 +4018,8 @@ public class PhoneWindow extends Window implements MenuBuilder.Callback {
 
     @Override
     public void setStatusBarColor(int color) {
+        com.android.internal.policy.DesktopInsetsLog.logApi(
+                "setStatusBarColor(0x" + Integer.toHexString(color) + ")", null);
         if (mEdgeToEdgeEnforced) {
             return;
         }
@@ -4045,6 +4047,8 @@ public class PhoneWindow extends Window implements MenuBuilder.Callback {
 
     @Override
     public void setNavigationBarColor(int color) {
+        com.android.internal.policy.DesktopInsetsLog.logApi(
+                "setNavigationBarColor(0x" + Integer.toHexString(color) + ")", null);
         if (mNavigationBarColor == color && mForcedNavigationBarColor) {
             return;
         }
@@ -4156,6 +4160,9 @@ public class PhoneWindow extends Window implements MenuBuilder.Callback {
 
     @Override
     public void setDecorFitsSystemWindows(boolean decorFitsSystemWindows) {
+        com.android.internal.policy.DesktopInsetsLog.logApi(
+                "setDecorFitsSystemWindows(" + decorFitsSystemWindows + ") enforced="
+                        + mEdgeToEdgeEnforced, null);
         if (mEdgeToEdgeEnforced) {
             return;
         }
