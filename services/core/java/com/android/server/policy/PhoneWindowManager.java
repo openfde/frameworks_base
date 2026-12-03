@@ -284,6 +284,18 @@ import java.util.function.Supplier;
  */
 public class PhoneWindowManager implements WindowManagerPolicy {
     static final String TAG = "WindowManager";
+
+    /**
+     * Action the launcher listens to for Ctrl+Left/Right while the desk overview is open.
+     *
+     * The overview is a layer over the desk, so the focused window stays the app behind it and the
+     * key would be delivered there: the step has to be handed to the launcher explicitly.
+     */
+    static final String ACTION_OVERVIEW_STEP_CARD =
+            "com.android.launcher3.action.OVERVIEW_STEP_CARD";
+
+    /** Direction of the step: -1 for the previous card, 1 for the next one. */
+    static final String EXTRA_OVERVIEW_STEP_DIRECTION = "direction";
     static final boolean localLOGV = false;
     static final boolean DEBUG_INPUT = false;
     static final boolean DEBUG_KEYGUARD = false;
@@ -4598,8 +4610,26 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_RIGHT:
                 // Ctrl+Left/Right switches between desks and fullscreen tasks, using the same
-                // sliding animation as switching between two fullscreen apps.
+                // sliding animation as switching between two fullscreen apps. While overview is
+                // open the key is left to the launcher instead, which switches desk thumbnails
+                // exactly like clicking one in the overview desk strip.
                 if (event.isCtrlPressed() && isBareCtrlShortcut(event)) {
+                    if (isOverviewVisible(event.getDisplayId())) {
+                        // The overview is a layer over the desk, so the focused window is still
+                        // the app behind it: the key would land in that app and be dropped. Step
+                        // the desk strip through the launcher instead.
+                        Slog.d(TAG, "Ctrl+arrow in overview: stepping the desk strip, keyCode="
+                                + keyCode + " displayId=" + event.getDisplayId());
+                        if (down && event.getRepeatCount() == 0) {
+                            final Intent step = new Intent(ACTION_OVERVIEW_STEP_CARD);
+                            step.putExtra(EXTRA_OVERVIEW_STEP_DIRECTION,
+                                    keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                            step.addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY);
+                            mContext.sendBroadcastAsUser(step, UserHandle.CURRENT);
+                        }
+                        result &= ~ACTION_PASS_TO_USER;
+                        break;
+                    }
                     Slog.d(TAG, "performTaskSwitch: keyCode=" + keyCode + " down=" + down
                             + " repeat=" + event.getRepeatCount() + " displayId="
                             + event.getDisplayId());
@@ -6962,6 +6992,24 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             service.performTaskSwitch(displayId, direction);
         } catch (RemoteException e) {
             Slog.e(TAG, "performTaskSwitch: failed to execute task switch", e);
+        }
+    }
+
+    /**
+     * Whether overview is showing on the given display. Asked to the wm-shell task switch service,
+     * which owns the overview state; used to decide who handles Ctrl+Left/Right.
+     */
+    private boolean isOverviewVisible(int displayId) {
+        final IBinder binder = ServiceManager.getService("TASK_SWITCH");
+        if (binder == null) {
+            return false;
+        }
+        final ITaskSwitchService service = ITaskSwitchService.Stub.asInterface(binder);
+        try {
+            return service.isOverviewVisible(displayId);
+        } catch (RemoteException e) {
+            Slog.e(TAG, "isOverviewVisible: failed to query overview state", e);
+            return false;
         }
     }
 

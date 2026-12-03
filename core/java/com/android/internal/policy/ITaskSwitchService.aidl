@@ -33,4 +33,13 @@ interface ITaskSwitchService {
      *                  +1 switch to the next (right) item.
      */
     void performTaskSwitch(int displayId, int direction);
+
+    /**
+     * Whether overview (recents) is currently showing on the given display.
+     *
+     * PhoneWindowManager uses this to decide who owns Ctrl+Left/Right: while overview is open the
+     * keys are left to the launcher, which switches desk thumbnails; otherwise the platform
+     * performs the ring switch itself.
+     */
+    boolean isOverviewVisible(int displayId);
 }

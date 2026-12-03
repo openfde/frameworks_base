@@ -18,6 +18,7 @@ package com.android.wm.shell.desktopmode.api;
 
 import android.app.ActivityManager.RunningTaskInfo;
 import android.app.PendingIntent;
+import android.graphics.Rect;
 import android.os.Bundle;
 import android.window.RemoteTransition;
 import com.android.wm.shell.desktopmode.IDesktopTaskListener;
@@ -116,4 +117,47 @@ interface IDesktopMode {
 
     /** Start a transition when launching an intent in desktop mode */
     void startLaunchIntentTransition(in PendingIntent pendingIntent, in Bundle options, in int displayId);
+
+    /**
+     * Moves the given task to the given desk without activating that desk.
+     *
+     * The task keeps its current bounds, so moving a window between desks does not resize it.
+     * Returns true if the move transition was started.
+     *
+     * This method is synchronous: the caller blocks until the shell has accepted the request and
+     * receives a boolean result.
+     */
+    boolean moveTaskToDeskWithoutActivation(int taskId, int deskId);
+
+    /**
+     * Presents the fullscreen task `taskId` as a window at `bounds` (display coordinates) for as
+     * long as overview is on screen.
+     *
+     * Overview shows one fullscreen window at a time, centred and smaller than the screen. The
+     * window belongs to the app, so only the shell can place it: the task surface is moved and
+     * scaled for as long as overview is up, while the task itself stays a fullscreen task (its
+     * input is blocked meanwhile). `restoreTaskFromOverview` undoes it.
+     *
+     * Returns true when the window was presented; tasks that are not fullscreen tasks, or whose
+     * surface is not known, are left untouched.
+     */
+    boolean showTaskInOverview(int taskId, in Rect bounds);
+
+    /** Puts the task presented by [showTaskInOverview] back to its normal fullscreen state. */
+    oneway void restoreTaskFromOverview(int taskId);
+
+    /**
+     * Returns the id of the task that most recently moved to the front, or -1 when unknown.
+     *
+     * The launcher uses it to decide which card to show when overview opens: the card of the window
+     * the user comes from. Only the shell knows which task is in front, because the launcher is
+     * behind it and its own task list carries no focus information.
+     */
+    int getFrontTaskId();
+
+    /**
+     * Returns the desk of the task that most recently moved to the front, or -1 when the front
+     * window does not belong to a desk (it is a fullscreen window, or unknown).
+     */
+    int getFrontDeskId();
 }
