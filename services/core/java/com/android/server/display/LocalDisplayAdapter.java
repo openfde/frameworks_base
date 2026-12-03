@@ -1500,11 +1500,30 @@ final class LocalDisplayAdapter extends DisplayAdapter {
         private Display.Mode findMode(int width, int height, float refreshRate) {
             for (int i = 0; i < mSupportedModes.size(); i++) {
                 Display.Mode supportedMode = mSupportedModes.valueAt(i).mMode;
-                if (supportedMode.matchesIfValid(width, height, refreshRate)) {
+                if (matchesIfValidApprox(supportedMode, width, height, refreshRate)) {
                     return supportedMode;
                 }
             }
             return null;
+        }
+
+        // OpenFDE: same as Display.Mode#matchesIfValid but compares the refresh
+        // rate with a 0.1Hz tolerance instead of exact float bits, so a request
+        // for 60.0 still matches a mode reported as 60.000004.
+        private boolean matchesIfValidApprox(Display.Mode mode, int width, int height,
+                float refreshRate) {
+            final boolean widthValid = width > 0;
+            final boolean heightValid = height > 0;
+            final boolean rateValid = refreshRate > 0;
+            if (!widthValid && !heightValid && !rateValid) {
+                return false;
+            }
+            if (widthValid != heightValid) {
+                return false;
+            }
+            return (!widthValid || mode.getPhysicalWidth() == width)
+                    && (!heightValid || mode.getPhysicalHeight() == height)
+                    && (!rateValid || Math.abs(mode.getRefreshRate() - refreshRate) < 0.1f);
         }
 
         private int findMatchingModeIdLocked(int sfModeId) {
