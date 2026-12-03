@@ -1211,19 +1211,35 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
             consumingTypes |= WindowInsets.Type.captionBar();
         }
 
-        Insets consumedInsets = mLastInsets != null
-                ? mLastInsets.getInsets(consumingTypes) : Insets.NONE;
-
-        // Window decoration caption bar: it is reserved by the framework as padding of the window
-        // content and kept out of the insets an app can read, so its height comes from the view root.
-        // Only the decor view of the window reserves it: a DecorView that an app nested in its own
-        // hierarchy receives insets the outer decor already consumed, so it would reserve it twice.
-        final int captionTop = (consumingCaptionBar || consumingOpaqueCaptionBar)
-                && viewRoot != null && getParent() == viewRoot
-                ? viewRoot.getDesktopCaptionInsetTop() : 0;
-        if (captionTop > 0) {
-            consumedInsets = Insets.of(consumedInsets.left, consumedInsets.top + captionTop,
-                    consumedInsets.right, consumedInsets.bottom);
+        Insets consumedInsets;
+        if ((consumingCaptionBar || consumingOpaqueCaptionBar)
+                && DesktopModeCompatUtils.isCaptionInsetFrameworkOnly()) {
+            // The caption bar inset is kept out of the insets an app can read (see
+            // ViewRootImpl#getWindowInsets), so it cannot be read back here: it is taken from the view
+            // root instead. Only the decor view of the window reserves it - a DecorView that an app
+            // nested in its own hierarchy receives insets the outer decor already consumed.
+            // Split caption model: the status bar height is reported to apps, which reserve it in
+            // their own content, so the framework must not consume it a second time here.
+            final int frameworkTypes = DesktopModeCompatUtils.isCaptionSplitModel()
+                    ? consumingTypes & ~WindowInsets.Type.captionBar()
+                            & ~WindowInsets.Type.statusBars()
+                    : consumingTypes & ~WindowInsets.Type.captionBar();
+            consumedInsets = mLastInsets != null
+                    ? mLastInsets.getInsets(frameworkTypes)
+                    : Insets.NONE;
+            final int captionTop = viewRoot != null && getParent() == viewRoot
+                    ? viewRoot.getDesktopCaptionInsetTop() : 0;
+            if (captionTop > 0) {
+                // Split caption model: reserve (caption bar height - status bar height), the part of
+                // the caption bar above the status bar the apps reserve themselves. Other model:
+                // reserve the whole caption bar.
+                final int reserved = DesktopModeCompatUtils.getCaptionReservedTop(captionTop);
+                consumedInsets = Insets.of(consumedInsets.left, consumedInsets.top + reserved,
+                        consumedInsets.right, consumedInsets.bottom);
+            }
+        } else {
+            consumedInsets = mLastInsets != null
+                    ? mLastInsets.getInsets(consumingTypes) : Insets.NONE;
         }
 
         DesktopInsetsLog.logDecorConsumption(attrs.getTitle(), attrs.flags,

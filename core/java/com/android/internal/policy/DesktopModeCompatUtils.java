@@ -25,6 +25,7 @@ import android.annotation.NonNull;
 import android.app.WindowConfiguration;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Rect;
 import android.os.Process;
 import android.os.SystemProperties;
@@ -164,6 +165,51 @@ public final class DesktopModeCompatUtils {
                 && SystemProperties.getBoolean(PROP_CAPTION_INSET_FRAMEWORK_ONLY, true);
     }
 
+    /**
+     * The "split caption" model: the window content starts at (caption bar height - status bar
+     * height) and the real status bar height is reported to apps, so that the top part of the
+     * caption bar plays the role of the status bar the apps know from the phone.
+     *
+     * <p>Enabled by default. When it is turned off the framework reserves the whole caption bar and
+     * the status_bar_height resources resolve to {@link #PROP_STATUS_BAR_HEIGHT_REPLACEMENT}, which
+     * is the previous behaviour.
+     */
+    public static final String PROP_CAPTION_INSET_SPLIT =
+            "persist.wm.debug.desktop_caption_inset_split";
+
+    /** Whether the split caption model is enabled, see {@link #PROP_CAPTION_INSET_SPLIT}. */
+    public static boolean isCaptionSplitModel() {
+        return SystemProperties.getBoolean(PROP_CAPTION_INSET_SPLIT, true);
+    }
+
+    /**
+     * Height, in px, of the real status bar, i.e. the value the status_bar_height resources resolve
+     * to in the split caption model.
+     *
+     * <p>Only meaningful while {@link #isCaptionSplitModel()} is true: the other model replaces the
+     * resources, so the same lookup would return the replacement value.
+     */
+    public static int getStatusBarTop() {
+        return Resources.getSystem().getDimensionPixelSize(R.dimen.status_bar_height);
+    }
+
+    /**
+     * Height, in px, of the window decoration caption bar that the framework reserves for the window
+     * content.
+     *
+     * <p>In the split caption model the framework reserves the part of the caption bar that is above
+     * the status bar, i.e. (caption bar height - status bar height), and apps reserve the status bar
+     * height themselves - from the resources, from the status bar inset or by whatever they do on a
+     * phone. The other model reserves the whole caption bar and hides the status bar height from
+     * apps.
+     */
+    public static int getCaptionReservedTop(int captionTop) {
+        if (!isCaptionSplitModel()) {
+            return captionTop;
+        }
+        return Math.max(0, captionTop - getStatusBarTop());
+    }
+
     /** Value, in px, that the status_bar_height resources resolve to in freeform windows. */
     public static int getStatusBarHeightReplacement() {
         return SystemProperties.getInt(PROP_STATUS_BAR_HEIGHT_REPLACEMENT,
@@ -189,6 +235,11 @@ public final class DesktopModeCompatUtils {
             return false;
         }
         if (!SystemProperties.getBoolean(PROP_ZERO_STATUS_BAR_HEIGHT, true)) {
+            return false;
+        }
+        if (isCaptionSplitModel()) {
+            // The split caption model reports the real status bar height to apps, so the resources
+            // must keep their real value.
             return false;
         }
         final WindowConfiguration winConfig = config.windowConfiguration;

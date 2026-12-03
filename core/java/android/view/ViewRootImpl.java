@@ -3800,20 +3800,43 @@ public final class ViewRootImpl implements ViewParent,
                     (insets.getForceConsumingTypes() & WindowInsets.Type.captionBar()) != 0
                             || insets.isForceConsumingOpaqueCaptionBar();
             mDesktopCaptionInsetTop = frameworkConsumesCaption ? desktopCaptionTop : 0;
+            final WindowInsets publishedInsets = insets;
+            boolean hidCaption = false;
             if (mDesktopCaptionInsetTop > 0
                     && com.android.internal.policy.DesktopModeCompatUtils
                             .isCaptionInsetFrameworkOnly()) {
-                insets = new WindowInsets.Builder(insets)
+                final WindowInsets.Builder builder = new WindowInsets.Builder(insets)
                         .setInsets(WindowInsets.Type.captionBar(), Insets.NONE)
-                        .setInsetsIgnoringVisibility(WindowInsets.Type.captionBar(), Insets.NONE)
-                        .build();
+                        .setInsetsIgnoringVisibility(WindowInsets.Type.captionBar(), Insets.NONE);
+                if (com.android.internal.policy.DesktopModeCompatUtils.isCaptionSplitModel()) {
+                    // Split caption model: the top part of the caption bar plays the role of the
+                    // status bar, so apps are given the real status bar height - the same value the
+                    // status_bar_height resources resolve to - and reserve it the way they do on a
+                    // phone. The framework reserves the rest of the caption bar, see
+                    // DecorView#updateColorViews.
+                    final int statusBarTop =
+                            com.android.internal.policy.DesktopModeCompatUtils.getStatusBarTop();
+                    if (statusBarTop > 0) {
+                        final Insets statusBar = Insets.of(0, statusBarTop, 0, 0);
+                        final Insets stable = insets.getStableInsets();
+                        builder.setInsets(WindowInsets.Type.statusBars(), statusBar)
+                                .setInsetsIgnoringVisibility(WindowInsets.Type.statusBars(),
+                                        statusBar)
+                                .setStableInsets(Insets.of(stable.left,
+                                        Math.max(stable.top, statusBarTop), stable.right,
+                                        stable.bottom));
+                    }
+                }
+                insets = builder.build();
+                hidCaption = true;
             }
             if (com.android.internal.policy.DesktopInsetsLog.isEnabled()) {
                 com.android.internal.policy.DesktopInsetsLog.logWindowInsets(mTag,
                         mWindowAttributes.type, mWindowAttributes.flags,
                         mWindowAttributes.privateFlags, mWindowAttributes.layoutInDisplayCutoutMode,
                         (mWindowAttributes.systemUiVisibility
-                                | mWindowAttributes.subtreeSystemUiVisibility), insets, null);
+                                | mWindowAttributes.subtreeSystemUiVisibility),
+                        publishedInsets, hidCaption ? insets : null);
             }
             mAttachInfo.mContentInsets.set(insets.getSystemWindowInsets().toRect());
             mAttachInfo.mStableInsets.set(insets.getStableInsets().toRect());
