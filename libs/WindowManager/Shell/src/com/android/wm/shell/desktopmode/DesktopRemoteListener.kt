@@ -179,6 +179,7 @@ constructor(
             }
 
             override fun onTaskAppearingInDesk(taskId: Int, displayId: Int, deskId: Int) {
+                if (DesktopOverviewPresentation.isOverviewSessionActive) return
                 if (shellController.isOverviewVisible(displayId) != true) return
                 if (transitionStateHolder.isRecentsTransitionRunning() != false) return
                 ProtoLog.v(
