@@ -97,12 +97,13 @@ class DesktopTaskChangeListener(
     }
 
     override fun onTaskChanging(taskInfo: RunningTaskInfo) {
-        if (DesktopOverviewPresentation.isPresented(taskInfo.taskId)) {
-            // The launcher shows this task inside an overview card; its surface is moved by
-            // DesktopTasksController.showTaskInOverview, so the bounds reported here are the card
-            // rect and must not be read as "this window moved into a desk".
+        if (DesktopOverviewPresentation.isOverviewSessionActive ||
+            DesktopOverviewPresentation.isPresented(taskInfo.taskId)
+        ) {
+            // While custom overview is presenting live surfaces underneath translucent Launcher,
+            // surface transforms and preview visibility changes must not trigger desk bookkeeping.
             logD(
-                "onTaskChanging for taskId=%d skipped: presented in overview",
+                "onTaskChanging for taskId=%d skipped: overview session active or presented",
                 taskInfo.taskId,
             )
             return
@@ -210,18 +211,31 @@ class DesktopTaskChangeListener(
     }
 
     override fun onTaskMovingToFront(taskInfo: RunningTaskInfo) {
-        // Record the window the user comes from, so the overview plugin can pick the source card.
+        if (DesktopOverviewPresentation.isOverviewSessionActive) {
+            // While custom overview is open, preview reorders under translucent Launcher must not
+            // overwrite the recorded front item or mutate desk membership.
+            logD(
+                "onTaskMovingToFront for taskId=%d skipped: overview session active",
+                taskInfo.taskId,
+            )
+            return
+        }
+        // Record the window the user comes from, so overview can pick the source card.
         // Container roots (activity type undefined/home) also report moving-to-front; only real
-        // windows are useful, because the launcher cards are keyed by window task id.
+        // windows are useful, because the launcher cards are keyed by desk/window task id.
         val isDesktopTask = isDesktopTask(taskInfo)
         if (isDesktopTask || taskInfo.activityType == ACTIVITY_TYPE_STANDARD) {
             val frontDeskId = if (isDesktopTask) taskInfo.parentTaskId else INVALID_TASK_ID
-            DesktopOverviewPresentation.setFrontTask(taskInfo.taskId, frontDeskId)
-            logD(
-                "onTaskMovingToFront: front window recorded as task=%d desk=%d activityType=%d",
+            DesktopOverviewPresentation.setFrontTask(
                 taskInfo.taskId,
                 frontDeskId,
-                taskInfo.activityType,
+                taskInfo.displayId,
+            )
+            logD(
+                "onTaskMovingToFront: front window recorded as task=%d desk=%d display=%d",
+                taskInfo.taskId,
+                frontDeskId,
+                taskInfo.displayId,
             )
         }
         if (!desktopState.isDesktopModeSupportedOnDisplay(taskInfo.displayId)) {
