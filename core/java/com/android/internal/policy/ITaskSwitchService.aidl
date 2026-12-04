@@ -33,4 +33,14 @@ interface ITaskSwitchService {
      *                  +1 switch to the next (right) item.
      */
     void performTaskSwitch(int displayId, int direction);
+
+    /**
+     * Whether the recents/overview UI is visible on the given display.
+     *
+     * <p>While overview is visible Ctrl+Left/Right belongs to the launcher overview (it switches
+     * cards there), so PhoneWindowManager must not consume the key for the desk/task ring.
+     *
+     * @param displayId display id of the key event.
+     */
+    boolean isOverviewVisible(int displayId);
 }

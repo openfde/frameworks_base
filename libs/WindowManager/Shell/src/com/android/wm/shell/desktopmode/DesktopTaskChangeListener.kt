@@ -18,7 +18,9 @@ package com.android.wm.shell.desktopmode
 
 import android.app.ActivityManager.RunningTaskInfo
 import android.app.ActivityTaskManager
+import android.app.ActivityTaskManager.INVALID_TASK_ID
 import android.app.TaskInfo
+import android.app.WindowConfiguration.ACTIVITY_TYPE_STANDARD
 import android.graphics.Rect
 import android.os.RemoteException
 import android.window.DesktopExperienceFlags
@@ -95,6 +97,16 @@ class DesktopTaskChangeListener(
     }
 
     override fun onTaskChanging(taskInfo: RunningTaskInfo) {
+        if (DesktopOverviewPresentation.isPresented(taskInfo.taskId)) {
+            // The launcher shows this task inside an overview card; its surface is moved by
+            // DesktopTasksController.showTaskInOverview, so the bounds reported here are the card
+            // rect and must not be read as "this window moved into a desk".
+            logD(
+                "onTaskChanging for taskId=%d skipped: presented in overview",
+                taskInfo.taskId,
+            )
+            return
+        }
         val desktopRepository: DesktopRepository =
             desktopUserRepositories.getProfile(taskInfo.userId)
         val isFreeformTask = taskInfo.isFreeform
@@ -198,6 +210,20 @@ class DesktopTaskChangeListener(
     }
 
     override fun onTaskMovingToFront(taskInfo: RunningTaskInfo) {
+        // Record the window the user comes from, so the overview plugin can pick the source card.
+        // Container roots (activity type undefined/home) also report moving-to-front; only real
+        // windows are useful, because the launcher cards are keyed by window task id.
+        val isDesktopTask = isDesktopTask(taskInfo)
+        if (isDesktopTask || taskInfo.activityType == ACTIVITY_TYPE_STANDARD) {
+            val frontDeskId = if (isDesktopTask) taskInfo.parentTaskId else INVALID_TASK_ID
+            DesktopOverviewPresentation.setFrontTask(taskInfo.taskId, frontDeskId)
+            logD(
+                "onTaskMovingToFront: front window recorded as task=%d desk=%d activityType=%d",
+                taskInfo.taskId,
+                frontDeskId,
+                taskInfo.activityType,
+            )
+        }
         if (!desktopState.isDesktopModeSupportedOnDisplay(taskInfo.displayId)) {
             logD(
                 "onTaskMovingToFront for taskId=%d, displayId=%d - desktop not supported",
@@ -211,7 +237,6 @@ class DesktopTaskChangeListener(
         val isFreeformTask = taskInfo.isFreeform
         val isActiveTask = desktopRepository.isActiveTask(taskInfo.taskId)
         val isTaskPinned = isTaskPinned(taskInfo)
-        val isDesktopTask = isDesktopTask(taskInfo)
         logD(
             "onTaskMovingToFront for taskId=%d, displayId=%d userId=%d currentUserId=%d " +
                 "parentTaskId=%d isFreeform=%b isActive=%b isPinned=%b isDesktopTask=%b",

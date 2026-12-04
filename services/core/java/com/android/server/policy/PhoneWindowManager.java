@@ -4600,14 +4600,20 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 // Ctrl+Left/Right switches between desks and fullscreen tasks, using the same
                 // sliding animation as switching between two fullscreen apps.
                 if (event.isCtrlPressed() && isBareCtrlShortcut(event)) {
-                    Slog.d(TAG, "performTaskSwitch: keyCode=" + keyCode + " down=" + down
-                            + " repeat=" + event.getRepeatCount() + " displayId="
-                            + event.getDisplayId());
-                    if (down && event.getRepeatCount() == 0) {
-                        performTaskSwitch(event.getDisplayId(),
-                                keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                    if (isOverviewVisible(event.getDisplayId())) {
+                        // Overview is up: the launcher plugin owns Ctrl+Left/Right there to move
+                        // between its cards. Let the key reach the focused launcher view.
+                        Slog.d(TAG, "overview visible, passing key to launcher: keyCode=" + keyCode);
+                    } else {
+                        Slog.d(TAG, "performTaskSwitch: keyCode=" + keyCode + " down=" + down
+                                + " repeat=" + event.getRepeatCount() + " displayId="
+                                + event.getDisplayId());
+                        if (down && event.getRepeatCount() == 0) {
+                            performTaskSwitch(event.getDisplayId(),
+                                    keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ? 1 : -1);
+                        }
+                        result &= ~ACTION_PASS_TO_USER;
                     }
-                    result &= ~ACTION_PASS_TO_USER;
                 }
                 break;
 //            case KeyEvent.KEYCODE_MOVE_HOME:
@@ -6938,6 +6944,26 @@ public class PhoneWindowManager implements WindowManagerPolicy {
             service.executeTaskOperation(taskId, 2 /* fullscreen */);
         } catch (RemoteException e) {
             Log.e(TAG, "toggleFullscreenFreeform: failed to execute task operation", e);
+        }
+    }
+
+    /**
+     * OpenFDE: whether the recents/overview UI is visible on {@code displayId}.
+     *
+     * <p>Asked before consuming Ctrl+Left/Right: while overview is up those keys belong to the
+     * launcher overview cards, not to the desk/task ring.
+     */
+    private boolean isOverviewVisible(int displayId) {
+        final IBinder binder = ServiceManager.getService("TASK_SWITCH");
+        if (binder == null) {
+            return false;
+        }
+        final ITaskSwitchService service = ITaskSwitchService.Stub.asInterface(binder);
+        try {
+            return service.isOverviewVisible(displayId);
+        } catch (RemoteException e) {
+            Slog.e(TAG, "isOverviewVisible: failed", e);
+            return false;
         }
     }
 
