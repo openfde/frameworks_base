@@ -508,9 +508,10 @@ class DesktopTasksController(
                 shellController.isOverviewVisible(displayId)
         }
 
-    // Bounds the presented task surface is being kept at while overview is on screen.
+    // Bounds the presented task is being kept at while overview is on screen.
     private val overviewPresentedTargets = HashMap<Int, Rect>()
-
+    // Bounds each presented task had before overview laid it out inside its card.
+    private val overviewOriginalBounds = HashMap<Int, Rect>()
     // Stable ring session for Ctrl+Left/Right cycling: keeps a fixed item order while the user
     // walks the ring, so the recents/MRU reorder triggered by each switch does not change the
     // cycle order underneath. Rebuilt when display/user changes or the anchor item disappears.
@@ -1898,45 +1899,29 @@ class DesktopTasksController(
             )
             return false
         }
-        if (!applyOverviewPresentation(task, bounds)) {
-            return false
+        val alreadyPresented = overviewPresentedTargets[taskId]
+        if (alreadyPresented == bounds) {
+            return true
+        }
+        // Remember where the window lives so restore can put it back. A desk window keeps its own
+        // bounds, so the layout has to be restored, not just a surface transform.
+        if (alreadyPresented == null) {
+            overviewOriginalBounds[taskId] =
+                Rect(task.configuration.windowConfiguration.bounds)
         }
         overviewPresentedTargets[taskId] = Rect(bounds)
-        // Tell the desk bookkeeping to leave this task alone while it is presented: the surface
-        // transform changes the reported task bounds, which would otherwise be read as "the window
-        // moved into a desk" and would turn the task into a freeform desk window.
+        // Tell the desk bookkeeping to leave this task alone while it is presented: the bounds
+        // change would otherwise be read as "the window moved into a desk".
         DesktopOverviewPresentation.markPresented(taskId)
-        logV("showTaskInOverview taskId=%d bounds=%s", taskId, bounds)
-        return true
-    }
 
-    /**
-     * Moves and scales the surface of [task] to [bounds], and blocks its input for as long as it is
-     * presented (taps belong to the launcher behind it).
-     *
-     * @return true when the surface was known and the transform was applied.
-     */
-    private fun applyOverviewPresentation(task: RunningTaskInfo, bounds: Rect): Boolean {
-        val leash = shellTaskOrganizer.getTaskLeash(task.taskId)
-        if (leash == null) {
-            logW("applyOverviewPresentation: no surface for task=%d", task.taskId)
-            return false
-        }
-        val source = Rect(task.configuration.windowConfiguration.bounds)
-        if (source.isEmpty || bounds.isEmpty) {
-            logW("applyOverviewPresentation: empty bounds for task=%d", task.taskId)
-            return false
-        }
-        val scaleX = bounds.width().toFloat() / source.width()
-        val scaleY = bounds.height().toFloat() / source.height()
-        val transaction = SurfaceControl.Transaction()
-        transaction.setPosition(
-            leash,
-            bounds.left - source.left * scaleX,
-            bounds.top - source.top * scaleY,
-        )
-        transaction.setMatrix(leash, scaleX, 0f, 0f, scaleY)
-        transaction.apply()
+        // Lay the window out where the overview card draws it, instead of painting a scaled copy of
+        // its surface: the app gets a real window of that size, so it keeps drawing and the card
+        // stays live. The shell's own surface transform cannot be used here: a window that lives in
+        // a desk is positioned by its parent task, and the transform would fight that placement.
+        val wct = WindowContainerTransaction()
+        wct.setBounds(task.token, bounds)
+        transitions.startTransition(TRANSIT_CHANGE, wct, null)
+        logD("showTaskInOverview taskId=%d bounds=%s", taskId, bounds)
         return true
     }
 
@@ -1946,20 +1931,23 @@ class DesktopTasksController(
     /** 最近移动到前台的任务所属桌面；不是 desk 窗口时返回 -1。 */
     fun getFrontDeskId(): Int = DesktopOverviewPresentation.frontDeskId
 
-    /** Puts the fullscreen task [taskId] back its full screen presentation. */
+    /** Puts the task presented in overview back to the bounds it had before. */
     fun restoreTaskFromOverview(taskId: Int) {
+        val originalBounds = overviewOriginalBounds.remove(taskId)
         overviewPresentedTargets.remove(taskId)
         DesktopOverviewPresentation.clearPresented(taskId)
-        val leash = shellTaskOrganizer.getTaskLeash(taskId)
-        if (leash == null) {
-            logW("restoreTaskFromOverview: no surface for task=%d", taskId)
+        if (originalBounds == null) {
             return
         }
-        val transaction = SurfaceControl.Transaction()
-        transaction.setPosition(leash, 0f, 0f)
-        transaction.setMatrix(leash, 1f, 0f, 0f, 1f)
-        transaction.apply()
-        logV("restoreTaskFromOverview taskId=%d", taskId)
+        val task = shellTaskOrganizer.getRunningTaskInfo(taskId)
+        if (task == null) {
+            logW("restoreTaskFromOverview: task=%d not found", taskId)
+            return
+        }
+        val wct = WindowContainerTransaction()
+        wct.setBounds(task.token, originalBounds)
+        transitions.startTransition(TRANSIT_CHANGE, wct, null)
+        logD("restoreTaskFromOverview taskId=%d bounds=%s", taskId, originalBounds)
     }
 
     /** Moves a running task to desktop. */
@@ -7711,10 +7699,20 @@ class DesktopTasksController(
                 leafTaskId,
             )
         }
-        // Keep a window presented in overview where it was put: surface transforms are lost when
-        // the task is transformed by anything else (relayout, animation, ...).
+        // Keep a window presented in overview at the bounds overview gave it: a relayout triggered
+        // by anything else would otherwise leave it at its desk bounds while the card draws it
+        // somewhere else.
         overviewPresentedTargets[taskInfo.taskId]?.let { target ->
-            applyOverviewPresentation(taskInfo, target)
+            if (!taskInfo.configuration.windowConfiguration.bounds.equals(target)) {
+                val wct = WindowContainerTransaction()
+                wct.setBounds(taskInfo.token, target)
+                transitions.startTransition(TRANSIT_CHANGE, wct, null)
+                logD(
+                    "onTaskInfoChanged: keeping presented task=%d at %s",
+                    taskInfo.taskId,
+                    target,
+                )
+            }
         }
         val inImmersive = repository.isTaskInFullImmersiveState(taskInfo.taskId)
         val requestingImmersive = taskInfo.requestingImmersive
