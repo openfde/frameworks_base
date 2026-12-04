@@ -4,6 +4,11 @@
 > 仓库：`base`（framework/base，含 SystemUI / wm-shell / services）
 > 配套：launcher `RecentsPlugin` 宿主 + `taskplugin` 的 `RecentsOverlay`
 > 状态：已实现；需要重编 SystemUI + framework 后生效。
+>
+> 构建注意：`DesktopOverviewPresentation.kt`、`RecentsOverviewBinder.kt` 是新增文件，必须同步到
+> 构建树（已随提交 `a66ba8e892ab` 入库；`src/**/*.kt` 是 glob，不需要改 Android.bp）。
+> 如果只在旧提交上编译，会看到 `unresolved reference 'DesktopOverviewPresentation'` /
+> `'RecentsOverviewBinder'`。
 
 ## 1. 提供的能力
 
