@@ -1861,13 +1861,18 @@ class DesktopTasksController(
     }
 
     /**
-     * Presents the fullscreen task [taskId] as a window at [bounds] while overview is on screen.
+     * Presents the window [taskId] at [bounds] while overview is on screen.
      *
-     * A fullscreen task owns the whole display, which is not what overview wants: it shows one
-     * fullscreen window at a time, centred and smaller than the screen. The task must stay a
-     * fullscreen task though - turning it into a freeform window makes the desk controller adopt it
-     * into a desk - so overview moves the task surface itself for as long as it is on screen and
-     * [restoreTaskFromOverview] puts it back.
+     * Any real window can be presented: a fullscreen task (which owns the whole display and is
+     * shown smaller inside its card) as well as a freeform window living in a desk (which is shown
+     * inside that desk's card). The task must keep its windowing mode though - turning a fullscreen
+     * task into a freeform one makes the desk controller adopt it into a desk - so overview moves
+     * the task surface itself for as long as it is on screen and [restoreTaskFromOverview] puts it
+     * back.
+     *
+     * Presenting through the task organizer's leash is what keeps a window live in overview after a
+     * transition such as a desk-to-desk move released the leashes the launcher was handed when
+     * overview opened: those leashes belong to that one transition, the organizer's does not.
      *
      * Input is blocked on the presented surface: while the window is presented, taps belong to the
      * launcher that hosts the desk strip and the desk behind it.
@@ -1884,8 +1889,13 @@ class DesktopTasksController(
             logW("showTaskInOverview: task=%d not found", taskId)
             return false
         }
-        if (task.parentTaskId != INVALID_TASK_ID) {
-            logW("showTaskInOverview: task=%d is not a fullscreen task", taskId)
+        val windowingMode = task.windowingMode
+        if (windowingMode != WINDOWING_MODE_FULLSCREEN && windowingMode != WINDOWING_MODE_FREEFORM) {
+            logW(
+                "showTaskInOverview: task=%d is not a freeform or fullscreen window (mode=%d)",
+                taskId,
+                windowingMode,
+            )
             return false
         }
         if (!applyOverviewPresentation(task, bounds)) {
