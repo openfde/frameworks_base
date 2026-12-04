@@ -306,6 +306,10 @@ class DesktopTasksController(
     // Bounds the task surfaces presented in overview are kept at while overview is on screen.
     private val overviewPresentedTargets = HashMap<Int, Rect>()
 
+    // Original bounds of each presented task, so re-applying the transform after a relayout uses
+    // the real window size instead of the already-transformed one.
+    private val overviewPresentedSources = HashMap<Int, Rect>()
+
     private val wallpaperTouchReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -1807,10 +1811,12 @@ class DesktopTasksController(
             logW("showTaskInOverview: task=%d not found", taskId)
             return false
         }
-        if (!applyOverviewPresentation(task, bounds)) {
+        val source = Rect(task.configuration.windowConfiguration.bounds)
+        if (!applyOverviewPresentation(task, source, bounds)) {
             return false
         }
         overviewPresentedTargets[taskId] = Rect(bounds)
+        overviewPresentedSources[taskId] = source
         // Tell the desk bookkeeping to leave this task alone while it is presented: the surface
         // transform changes the reported task bounds, which would otherwise be read as "the window
         // moved into a desk" and would turn the task into a freeform desk window.
@@ -1820,16 +1826,19 @@ class DesktopTasksController(
     }
 
     /**
-     * Moves and scales the surface of [task] to [bounds]. Returns true when the surface was known
-     * and the transform was applied.
+     * Moves and scales the surface of [task] from [source] to [bounds]. Returns true when the
+     * surface was known and the transform was applied.
      */
-    private fun applyOverviewPresentation(task: RunningTaskInfo, bounds: Rect): Boolean {
+    private fun applyOverviewPresentation(
+        task: RunningTaskInfo,
+        source: Rect,
+        bounds: Rect,
+    ): Boolean {
         val leash = shellTaskOrganizer.getTaskLeash(task.taskId)
         if (leash == null) {
             logW("applyOverviewPresentation: no surface for task=%d", task.taskId)
             return false
         }
-        val source = Rect(task.configuration.windowConfiguration.bounds)
         if (source.isEmpty || bounds.isEmpty) {
             logW("applyOverviewPresentation: empty bounds for task=%d", task.taskId)
             return false
@@ -1859,6 +1868,7 @@ class DesktopTasksController(
     /** Puts the task presented by [showTaskInOverview] back to its normal fullscreen state. */
     fun restoreTaskFromOverview(taskId: Int) {
         overviewPresentedTargets.remove(taskId)
+        overviewPresentedSources.remove(taskId)
         DesktopOverviewPresentation.clearPresented(taskId)
         val leash = shellTaskOrganizer.getTaskLeash(taskId)
         if (leash == null) {
@@ -7647,7 +7657,9 @@ class DesktopTasksController(
         // Keep a window presented in overview where it was put: surface transforms are lost when
         // the task is transformed by anything else (relayout, animation, ...).
         overviewPresentedTargets[taskInfo.taskId]?.let { target ->
-            applyOverviewPresentation(taskInfo, target)
+            val source = overviewPresentedSources[taskInfo.taskId]
+                ?: Rect(taskInfo.configuration.windowConfiguration.bounds)
+            applyOverviewPresentation(taskInfo, source, target)
         }
         val repository = userRepositories.getProfile(taskInfo.userId)
         val inImmersive = repository.isTaskInFullImmersiveState(taskInfo.taskId)
