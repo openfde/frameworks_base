@@ -1831,7 +1831,8 @@ class DesktopTasksController(
      */
     private fun overviewSourceBounds(task: RunningTaskInfo): Rect {
         val windowConfiguration = task.configuration.windowConfiguration
-        val appBounds = Rect(windowConfiguration.appBounds)
+        val app = windowConfiguration.appBounds
+        val appBounds = if (app != null) Rect(app) else Rect()
         return if (!appBounds.isEmpty) appBounds else Rect(windowConfiguration.bounds)
     }
 
