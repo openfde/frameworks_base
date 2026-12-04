@@ -1811,7 +1811,7 @@ class DesktopTasksController(
             logW("showTaskInOverview: task=%d not found", taskId)
             return false
         }
-        val source = Rect(task.configuration.windowConfiguration.bounds)
+        val source = overviewSourceBounds(task)
         if (!applyOverviewPresentation(task, source, bounds)) {
             return false
         }
@@ -1823,6 +1823,16 @@ class DesktopTasksController(
         DesktopOverviewPresentation.markPresented(taskId)
         logV("showTaskInOverview task=%d bounds=%s", taskId, bounds)
         return true
+    }
+
+    /**
+     * Bounds the overview layout is based on: the launcher maps `Task.appBounds` (the window
+     * content without the caption bar) into its cards, so the shell must scale the same rect.
+     */
+    private fun overviewSourceBounds(task: RunningTaskInfo): Rect {
+        val windowConfiguration = task.configuration.windowConfiguration
+        val appBounds = Rect(windowConfiguration.appBounds)
+        return if (!appBounds.isEmpty) appBounds else Rect(windowConfiguration.bounds)
     }
 
     /**
@@ -7658,7 +7668,7 @@ class DesktopTasksController(
         // the task is transformed by anything else (relayout, animation, ...).
         overviewPresentedTargets[taskInfo.taskId]?.let { target ->
             val source = overviewPresentedSources[taskInfo.taskId]
-                ?: Rect(taskInfo.configuration.windowConfiguration.bounds)
+                ?: overviewSourceBounds(taskInfo)
             applyOverviewPresentation(taskInfo, source, target)
         }
         val repository = userRepositories.getProfile(taskInfo.userId)
