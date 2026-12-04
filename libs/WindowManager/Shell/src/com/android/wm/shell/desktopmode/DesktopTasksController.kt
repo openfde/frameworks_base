@@ -303,6 +303,9 @@ class DesktopTasksController(
 
     private var visualIndicator: DesktopModeVisualIndicator? = null
 
+    // Bounds the task surfaces presented in overview are kept at while overview is on screen.
+    private val overviewPresentedTargets = HashMap<Int, Rect>()
+
     private val wallpaperTouchReceiver =
         object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -501,6 +504,9 @@ class DesktopTasksController(
             override fun performTaskSwitch(displayId: Int, direction: Int) {
                 mainExecutor.execute { performKeyboardTaskSwitch(displayId, direction) }
             }
+
+            override fun isOverviewVisible(displayId: Int): Boolean =
+                shellController.isOverviewVisible(displayId)
         }
 
     // Stable ring session for Ctrl+Left/Right cycling: keeps a fixed item order while the user
@@ -561,6 +567,8 @@ class DesktopTasksController(
         updateCurrentUser(ActivityManager.getCurrentUser())
         ServiceManager.addService(TASK_SWITCH_SERVICE, taskSwitchStub)
         Log.d(TAG, "taskSwitchStub registered=$TASK_SWITCH_SERVICE")
+        ServiceManager.addService(RecentsOverviewBinder.SERVICE, RecentsOverviewBinder(this))
+        Log.d(TAG, "recents overview binder registered=${RecentsOverviewBinder.SERVICE}")
         desktopFullscreenRequestHandler.desktopTasksController = this
         dragToDesktopTransitionHandler.dragToDesktopStateListener = dragToDesktopStateListener
         recentsTransitionHandler.addTransitionStateListener(
@@ -1691,6 +1699,12 @@ class DesktopTasksController(
         if (lockTaskChangeListener.isTaskLocked) {
             return false
         }
+        if (DesktopOverviewPresentation.isPresented(taskId)) {
+            // The task surface is moved to an overview card; adopting it into a desk now would
+            // turn the card's fullscreen window into a desk window for good.
+            logW("moveTaskToDesk: task=%d is presented in overview, ignoring", taskId)
+            return false
+        }
         val runningTask = shellTaskOrganizer.getRunningTaskInfo(taskId)
         if (runningTask != null) {
             return moveRunningTaskToDesk(
@@ -1718,6 +1732,135 @@ class DesktopTasksController(
         }
         logW("moveTaskToDesk taskId=%d not found", taskId)
         return false
+    }
+
+    /**
+     * Moves the running task to another desk without activating that desk.
+     *
+     * <p>The task keeps its current bounds, so moving a window between desks does not resize it.
+     * Returns true if the move transition was started.
+     */
+    fun moveTaskToDeskWithoutActivation(taskId: Int, deskId: Int): Boolean {
+        if (lockTaskChangeListener.isTaskLocked) {
+            return false
+        }
+        val task = shellTaskOrganizer.getRunningTaskInfo(taskId) ?: return false
+        val repository = userRepositories.getProfile(task.userId)
+        if (!repository.getAllDeskIds().contains(deskId)) {
+            return false
+        }
+        if (repository.getDeskIdForTask(taskId) == deskId) {
+            return false
+        }
+        val targetDisplayId = repository.getDisplayForDesk(deskId)
+        if (targetDisplayId == INVALID_DISPLAY) {
+            return false
+        }
+        val taskBounds = Rect(task.configuration.windowConfiguration.bounds)
+        val wct = WindowContainerTransaction()
+        desksOrganizer.moveTaskToDesk(wct, deskId, task)
+        if (!taskBounds.isEmpty) {
+            wct.setBounds(task.token, taskBounds)
+        }
+        val transition = transitions.startTransition(TRANSIT_CHANGE, wct, null)
+        desksTransitionObserver.addPendingTransition(
+            DeskTransition.AddTaskToDesk(
+                token = transition,
+                userId = task.userId,
+                displayId = targetDisplayId,
+                deskId = deskId,
+                taskId = taskId,
+                taskBounds = taskBounds,
+                minimized = false,
+            )
+        )
+        logI("moveTaskToDeskWithoutActivation task=%d desk=%d", taskId, deskId)
+        return true
+    }
+
+    /**
+     * Presents the fullscreen task [taskId] as a window at [bounds] while overview is on screen.
+     *
+     * <p>A fullscreen task owns the whole display, which is not what overview wants. The task must
+     * stay a fullscreen task - turning it into a freeform window makes the desk controller adopt it
+     * into a desk - so overview moves the task surface itself for as long as it is on screen and
+     * [restoreTaskFromOverview] puts it back.
+     *
+     * @return true when the window was presented.
+     */
+    fun showTaskInOverview(taskId: Int, bounds: Rect): Boolean {
+        if (bounds.isEmpty) {
+            logW("showTaskInOverview: empty bounds for task=%d", taskId)
+            return false
+        }
+        val task = shellTaskOrganizer.getRunningTaskInfo(taskId)
+        if (task == null) {
+            logW("showTaskInOverview: task=%d not found", taskId)
+            return false
+        }
+        if (!applyOverviewPresentation(task, bounds)) {
+            return false
+        }
+        overviewPresentedTargets[taskId] = Rect(bounds)
+        // Tell the desk bookkeeping to leave this task alone while it is presented: the surface
+        // transform changes the reported task bounds, which would otherwise be read as "the window
+        // moved into a desk" and would turn the task into a freeform desk window.
+        DesktopOverviewPresentation.markPresented(taskId)
+        logV("showTaskInOverview task=%d bounds=%s", taskId, bounds)
+        return true
+    }
+
+    /**
+     * Moves and scales the surface of [task] to [bounds]. Returns true when the surface was known
+     * and the transform was applied.
+     */
+    private fun applyOverviewPresentation(task: RunningTaskInfo, bounds: Rect): Boolean {
+        val leash = shellTaskOrganizer.getTaskLeash(task.taskId)
+        if (leash == null) {
+            logW("applyOverviewPresentation: no surface for task=%d", task.taskId)
+            return false
+        }
+        val source = Rect(task.configuration.windowConfiguration.bounds)
+        if (source.isEmpty || bounds.isEmpty) {
+            logW("applyOverviewPresentation: empty bounds for task=%d", task.taskId)
+            return false
+        }
+        val scaleX = bounds.width().toFloat() / source.width()
+        val scaleY = bounds.height().toFloat() / source.height()
+        val transaction = SurfaceControl.Transaction()
+        transaction.setPosition(
+            leash,
+            bounds.left - source.left * scaleX,
+            bounds.top - source.top * scaleY,
+        )
+        transaction.setMatrix(leash, scaleX, 0f, 0f, scaleY)
+        transaction.apply()
+        return true
+    }
+
+    /** Task of the window that most recently moved to the front, for the overview source card. */
+    fun getFrontTaskId(): Int = DesktopOverviewPresentation.frontTaskId
+
+    /** Desk of the window that most recently moved to the front; -1 for a fullscreen window. */
+    fun getFrontDeskId(): Int = DesktopOverviewPresentation.frontDeskId
+
+    /** Active desk of [displayId], used as the overview source when no window moved to front. */
+    fun getActiveDeskIdForOverview(displayId: Int): Int = getActiveDeskId(displayId) ?: -1
+
+    /** Puts the task presented by [showTaskInOverview] back to its normal fullscreen state. */
+    fun restoreTaskFromOverview(taskId: Int) {
+        overviewPresentedTargets.remove(taskId)
+        DesktopOverviewPresentation.clearPresented(taskId)
+        val leash = shellTaskOrganizer.getTaskLeash(taskId)
+        if (leash == null) {
+            logW("restoreTaskFromOverview: no surface for task=%d", taskId)
+            return
+        }
+        val transaction = SurfaceControl.Transaction()
+        transaction.setPosition(leash, 0f, 0f)
+        transaction.setMatrix(leash, 1f, 0f, 0f, 1f)
+        transaction.apply()
+        logV("restoreTaskFromOverview taskId=%d", taskId)
     }
 
     private fun moveBackgroundTaskToDesktop(
@@ -7492,6 +7635,11 @@ class DesktopTasksController(
 
     /** Called when a task's info changes. */
     fun onTaskInfoChanged(taskInfo: RunningTaskInfo) {
+        // Keep a window presented in overview where it was put: surface transforms are lost when
+        // the task is transformed by anything else (relayout, animation, ...).
+        overviewPresentedTargets[taskInfo.taskId]?.let { target ->
+            applyOverviewPresentation(taskInfo, target)
+        }
         val repository = userRepositories.getProfile(taskInfo.userId)
         val inImmersive = repository.isTaskInFullImmersiveState(taskInfo.taskId)
         val requestingImmersive = taskInfo.requestingImmersive
