@@ -567,8 +567,17 @@ class DesktopTasksController(
         updateCurrentUser(ActivityManager.getCurrentUser())
         ServiceManager.addService(TASK_SWITCH_SERVICE, taskSwitchStub)
         Log.d(TAG, "taskSwitchStub registered=$TASK_SWITCH_SERVICE")
-        ServiceManager.addService(RecentsOverviewBinder.SERVICE, RecentsOverviewBinder(this))
-        Log.d(TAG, "recents overview binder registered=${RecentsOverviewBinder.SERVICE}")
+        // Hand the overview presentation binder to the launcher through the shell interface
+        // Bundle (same mechanism as IDesktopMode). A fresh binder is created per launcher
+        // process and invalidated by ShellController when the interface set is recreated.
+        shellController.addExternalInterface(
+            RecentsOverviewBinder.KEY,
+            java.util.function.Supplier<ExternalInterfaceBinder> {
+                RecentsOverviewBinder(this)
+            },
+            this,
+        )
+        Log.d(TAG, "recents overview interface added=${RecentsOverviewBinder.KEY}")
         desktopFullscreenRequestHandler.desktopTasksController = this
         dragToDesktopTransitionHandler.dragToDesktopStateListener = dragToDesktopStateListener
         recentsTransitionHandler.addTransitionStateListener(
