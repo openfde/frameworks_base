@@ -337,6 +337,10 @@ class DesktopTasksController(
     // Whether we set forceTranslucent=true on the home task for the active overview session.
     private var overviewHomeForceTranslucentToken: WindowContainerToken? = null
 
+    // Root home task id whose SurfaceControl layer is boosted above previewed desks/fullscreen
+    // apps during overview so Launcher owns all visual layering and touch/mouse input.
+    private var overviewHomeTaskId: Int = INVALID_TASK_ID
+
     /**
      * Silent transition handler for overview preview switches and cross-desk moves: finishes
      * immediately without default WM open/close animations and re-applies our exact SurfaceControl
@@ -1936,13 +1940,16 @@ class DesktopTasksController(
         DesktopOverviewPresentation.setOverviewSessionActive(true, displayId)
 
         // Make Launcher's Home task forceTranslucent so the desk or fullscreen task directly below
-        // it stays visible and live even after any RecentsTransition completes.
+        // it stays visible and live even after any RecentsTransition completes, and elevate the
+        // Home root leash above normal tasks so Launcher owns compositing and all touch/mouse input.
         val homeTask = getHomeTask(displayId)
         if (homeTask != null) {
             overviewHomeForceTranslucentToken = homeTask.token
+            overviewHomeTaskId = homeTask.taskId
             val wct = WindowContainerTransaction()
             wct.setForceTranslucent(homeTask.token, true)
             shellTaskOrganizer.applyTransaction(wct)
+            elevateOverviewHomeLayer()
         }
 
         Log.i(
@@ -2184,6 +2191,7 @@ class DesktopTasksController(
             val homeTask = getHomeTask(displayId)
             if (homeTask != null) {
                 overviewHomeForceTranslucentToken = homeTask.token
+                overviewHomeTaskId = homeTask.taskId
                 val wct = WindowContainerTransaction()
                 wct.setForceTranslucent(homeTask.token, true)
 
@@ -2320,8 +2328,9 @@ class DesktopTasksController(
         val userId = shellController.currentUserId
         val repository = userRepositories.getProfile(userId)
 
-        // 1. Restore all presented surfaces to their true desktop/fullscreen coordinates & 1:1 scale.
+        // 1. Restore all presented surfaces and drop Home task layer back to normal bottom Z.
         restoreAllPresentedTasks()
+        resetOverviewHomeLayer(displayId)
 
         // 2. End overview session and record the committed front item for the next overview entry.
         DesktopOverviewPresentation.setOverviewSessionActive(false)
@@ -2396,6 +2405,7 @@ class DesktopTasksController(
         if (!wasActive) return
 
         restoreAllPresentedTasks()
+        resetOverviewHomeLayer(displayId)
         DesktopOverviewPresentation.setOverviewSessionActive(false)
         overviewPreviewedIsFullscreen = false
         overviewPreviewedItemId = INVALID_TASK_ID
@@ -2449,7 +2459,40 @@ class DesktopTasksController(
         return if (app != null && !app.isEmpty) Rect(app) else Rect()
     }
 
+    private fun elevateOverviewHomeLayer() {
+        val homeId = overviewHomeTaskId
+        if (homeId == INVALID_TASK_ID) return
+        val homeLeash = shellTaskOrganizer.getTaskLeash(homeId) ?: return
+        if (!homeLeash.isValid) return
+        val t = SurfaceControl.Transaction()
+        t.setLayer(homeLeash, OVERVIEW_HOME_ELEVATED_LAYER)
+        t.apply()
+    }
+
+    private fun resetOverviewHomeLayer(displayId: Int) {
+        val homeId =
+            if (overviewHomeTaskId != INVALID_TASK_ID) overviewHomeTaskId
+            else getHomeTask(displayId)?.taskId ?: INVALID_TASK_ID
+        overviewHomeTaskId = INVALID_TASK_ID
+        if (homeId == INVALID_TASK_ID) return
+        val homeLeash = shellTaskOrganizer.getTaskLeash(homeId) ?: return
+        if (!homeLeash.isValid) return
+        val t = SurfaceControl.Transaction()
+        t.setLayer(homeLeash, 0)
+        t.apply()
+    }
+
     private fun applyOverviewTransformsToTransaction(transaction: SurfaceControl.Transaction) {
+        // Keep RootHomeTask above previewed desks and fullscreen tasks in SurfaceFlinger +
+        // InputDispatcher: TaskDisplayArea.assignRootTaskOrdering normally forces home tasks to
+        // layer 0 (bottom), which would let app windows render and steal touches on top of overview.
+        val homeId = overviewHomeTaskId
+        if (homeId != INVALID_TASK_ID) {
+            val homeLeash = shellTaskOrganizer.getTaskLeash(homeId)
+            if (homeLeash != null && homeLeash.isValid) {
+                transaction.setLayer(homeLeash, OVERVIEW_HOME_ELEVATED_LAYER)
+            }
+        }
         for ((taskId, target) in overviewPresentedTargets) {
             val task = shellTaskOrganizer.getRunningTaskInfo(taskId)
             val source = overviewPresentedSources[taskId] ?: task?.let { overviewSourceBounds(it) }
@@ -2472,7 +2515,7 @@ class DesktopTasksController(
     }
 
     private fun applyAllOverviewPresentations() {
-        if (overviewPresentedTargets.isEmpty()) return
+        if (overviewPresentedTargets.isEmpty() && overviewHomeTaskId == INVALID_TASK_ID) return
         val transaction = SurfaceControl.Transaction()
         applyOverviewTransformsToTransaction(transaction)
         transaction.apply()
@@ -8650,6 +8693,7 @@ class DesktopTasksController(
         private const val DESK_SWITCH_TOAST_DURATION_MS = 1200L
 
         const val TASK_SWITCH_SERVICE = "TASK_SWITCH"
+        private const val OVERVIEW_HOME_ELEVATED_LAYER = 30000
         const val DIRECTION_PREVIOUS = -1
         const val DIRECTION_NEXT = 1
         private const val ANIM_TASK_OPEN_ENTER_FROM_RIGHT = "task_open_enter_from_right"
