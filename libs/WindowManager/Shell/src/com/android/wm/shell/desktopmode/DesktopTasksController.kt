@@ -2461,16 +2461,40 @@ class DesktopTasksController(
         return true
     }
 
-    /** Closes a standalone fullscreen task while staying in overview. */
+    /** Closes a fullscreen task OR a freeform desk task while staying in overview. */
     fun closeFullscreenTaskInOverview(taskId: Int): Boolean {
-        restoreSinglePresentedTask(taskId)
+        // Hide the closing task immediately before removing it so it never flashes full-size.
+        if (overviewPresentedTargets.containsKey(taskId)) {
+            restoreSinglePresentedTask(taskId, hideForSwitch = true)
+        }
         overviewHiddenTokens.remove(taskId)
+        overviewSwitchHiddenTaskIds.remove(taskId)
         if (overviewPreviewedIsFullscreen && overviewPreviewedItemId == taskId) {
             overviewPreviewedItemId = INVALID_TASK_ID
         }
         return try {
             val removed = ActivityTaskManager.getService().removeTask(taskId)
             Log.i(TAG, "closeFullscreenTaskInOverview task=$taskId removed=$removed")
+            // Re-assert Home elevation + remaining stage window transforms after the close
+            // transition finishes so RootHomeTask does not stay at layer 0.
+            if (DesktopOverviewPresentation.isOverviewSessionActive) {
+                mainExecutor.executeDelayed(
+                    {
+                        if (DesktopOverviewPresentation.isOverviewSessionActive) {
+                            applyAllOverviewPresentations()
+                        }
+                    },
+                    80L,
+                )
+                mainExecutor.executeDelayed(
+                    {
+                        if (DesktopOverviewPresentation.isOverviewSessionActive) {
+                            applyAllOverviewPresentations()
+                        }
+                    },
+                    250L,
+                )
+            }
             removed
         } catch (e: RemoteException) {
             Log.e(TAG, "closeFullscreenTaskInOverview failed task=$taskId", e)
