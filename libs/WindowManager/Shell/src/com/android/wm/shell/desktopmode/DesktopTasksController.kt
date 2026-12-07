@@ -1912,9 +1912,15 @@ class DesktopTasksController(
         if (overviewPresentedTargets.containsKey(taskId)) {
             restoreTaskFromOverview(taskId)
         }
+        val wasMinimized = repository.isMinimizedTask(taskId)
         val taskBounds = Rect(task.configuration.windowConfiguration.bounds)
         val wct = WindowContainerTransaction()
         desksOrganizer.moveTaskToDesk(wct, deskId, task)
+        if (wasMinimized) {
+            // moveTaskToDesk reparents the task into the target desk's expanded root, so clear
+            // its minimized flag in DesktopRepository to keep state consistent.
+            repository.unminimizeTask(targetDisplayId, taskId)
+        }
         if (!taskBounds.isEmpty) {
             wct.setBounds(task.token, taskBounds)
         }
@@ -2476,7 +2482,12 @@ class DesktopTasksController(
      * Exits the overview session and enters the selected desk or fullscreen task cleanly, restoring
      * every presented surface and hidden container atomically.
      */
-    fun commitAndExitOverview(displayId: Int, isFullscreen: Boolean, itemId: Int): Boolean {
+    fun commitAndExitOverview(
+        displayId: Int,
+        isFullscreen: Boolean,
+        itemId: Int,
+        focusTaskId: Int = INVALID_TASK_ID,
+    ): Boolean {
         val userId = shellController.currentUserId
         val repository = userRepositories.getProfile(userId)
 
@@ -2543,6 +2554,21 @@ class DesktopTasksController(
                 userId = userId,
                 enterReason = EnterReason.OVERVIEW,
             )
+        // If the user explicitly clicked a minimized window in overview, unminimize and bring it
+        // to the front of this desk in the same exit transition.
+        if (focusTaskId != INVALID_TASK_ID && repository.isMinimizedTaskInDesk(focusTaskId, itemId)) {
+            val focusTask = shellTaskOrganizer.getRunningTaskInfo(focusTaskId)
+            if (focusTask != null) {
+                if (desksOrganizer.isTaskInDesk(focusTaskId, itemId)) {
+                    desksOrganizer.unminimizeTask(wct, itemId, focusTask)
+                } else {
+                    desksOrganizer.moveTaskToDesk(wct, itemId, focusTask)
+                }
+                repository.unminimizeTask(displayId, focusTaskId)
+                wct.reorder(focusTask.token, /* onTop= */ true)
+                DesktopOverviewPresentation.forceSetFrontTask(focusTaskId, itemId, displayId)
+            }
+        }
         val transition = transitions.startTransition(TRANSIT_TO_FRONT, wct, /* handler= */ null)
         runOnTransitStart(transition)
         return true

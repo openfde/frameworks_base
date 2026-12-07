@@ -280,8 +280,9 @@ class RecentsOverviewBinder(
                     val displayId = data.readInt()
                     val isFullscreen = data.readInt() != 0
                     val itemId = data.readInt()
+                    val focusTaskId = if (data.dataAvail() > 0) data.readInt() else -1
                     val committed = call("commitAndExitOverview") {
-                        it.commitAndExitOverview(displayId, isFullscreen, itemId)
+                        it.commitAndExitOverview(displayId, isFullscreen, itemId, focusTaskId)
                     } ?: false
                     reply?.writeNoException()
                     reply?.writeInt(if (committed) 1 else 0)
