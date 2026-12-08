@@ -22,10 +22,13 @@ import static android.content.res.Configuration.ORIENTATION_LANDSCAPE;
 import static android.content.res.Configuration.ORIENTATION_PORTRAIT;
 
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.app.ActivityThread;
+import android.app.Application;
 import android.app.WindowConfiguration;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Rect;
 import android.os.Process;
 import android.os.SystemProperties;
@@ -43,6 +46,19 @@ import java.util.ArrayList;
  * @hide
  */
 public final class DesktopModeCompatUtils {
+
+    /**
+     * Unified diagnostic log tag for desktop caption/status-bar inset tracing.
+     *
+     * <pre>
+     * adb shell setprop log.tag.DesktopInsets DEBUG
+     * adb logcat -s DesktopInsets
+     * </pre>
+     *
+     * <p>Emits structured, deduplicated lines: {@code [SWITCH]}, {@code [VRI]}, {@code [DECOR]},
+     * {@code [METRICS]}, {@code [SBH]}, and {@code [LAYOUT]}.
+     */
+    public static final String TAG_DESKTOP_INSETS = "DesktopInsets";
 
     /**
      * Debug aid: logs every lookup of the status bar height resources, to tell which apps read
@@ -66,6 +82,10 @@ public final class DesktopModeCompatUtils {
     private static int sStatusBarHeightLookupLogCount;
     /** Already logged combinations, so each one is reported once instead of the first N lookups. */
     private static final ArrayList<String> sLoggedLookupSignatures = new ArrayList<>();
+    /** Already logged WindowMetrics inset summaries, to avoid logcat spam. */
+    private static final ArrayList<String> sLoggedMetricsSignatures = new ArrayList<>();
+    /** Guards internal framework reads of {@code status_bar_height} from logging as app reads. */
+    private static final ThreadLocal<Boolean> sSuppressSbhLog = new ThreadLocal<>();
 
     /**
      * Whether the caption insets should be excluded from configuration for system to handle.
@@ -189,11 +209,81 @@ public final class DesktopModeCompatUtils {
     public static final String PROP_CAPTION_INSET_FRAMEWORK_ONLY =
             "persist.wm.debug.desktop_caption_inset_framework_only";
 
+    /**
+     * Split the desktop caption bar height into a top remainder consumed by the framework
+     * ({@code max(0, captionTop - statusBarHeight)}) and a bottom status-bar portion
+     * ({@code min(statusBarHeight, captionTop)}) reported to immersive apps via real
+     * {@code status_bar_height} resources and {@code WindowInsets.Type.statusBars()}.
+     *
+     * <p>Non-immersive windows and windows that hide the status bar still receive the full caption
+     * height margin from the framework. Enabled by default; set to {@code false} to fall back to
+     * the previous full-caption + 1px status_bar_height model for A/B testing.
+     */
+    public static final String PROP_CAPTION_INSET_SPLIT =
+            "persist.wm.debug.desktop_caption_inset_split";
+
+    /**
+     * Phase 2 auto-push safeguard for the split-caption model: when an immersive window still
+     * places real header content (non-empty text or clickable leaf icons) deep inside the caption
+     * band after layout settles, automatically promote that window to consume the full caption
+     * height so the header is pushed below the caption bar.
+     */
+    public static final String PROP_CAPTION_INSET_AUTO_PUSH =
+            "persist.wm.debug.desktop_caption_inset_auto_push";
+
     // The switches are read on every use instead of being cached in a static field: framework
     // classes like this one can be initialized before an app process even starts, in which case a
     // cached value would be baked in for the lifetime of the system. All call sites are low
     // frequency (an insets dispatch, a window metrics request, or a lookup of one of the status
     // bar height resources), so the property read is cheap.
+
+    /** Whether unified {@link #TAG_DESKTOP_INSETS} debug logging is enabled. */
+    public static boolean isDesktopInsetsLogEnabled() {
+        return Log.isLoggable(TAG_DESKTOP_INSETS, Log.DEBUG);
+    }
+
+    /**
+     * Whether the Phase 1 split-caption model is enabled for this app process.
+     */
+    public static boolean isCaptionInsetSplitEnabled() {
+        final boolean appProcess = Process.myUid() >= Process.FIRST_APPLICATION_UID;
+        if (appProcess) {
+            logSwitches();
+        }
+        return appProcess
+                && SystemProperties.getBoolean(PROP_CAPTION_INSET_SPLIT, true);
+    }
+
+    /**
+     * Whether Phase 2 header-intrusion detection and auto-push is enabled for this app process.
+     */
+    public static boolean isCaptionInsetAutoPushEnabled() {
+        return Process.myUid() >= Process.FIRST_APPLICATION_UID
+                && SystemProperties.getBoolean(PROP_CAPTION_INSET_AUTO_PUSH, true);
+    }
+
+    /**
+     * Reads the real {@code status_bar_height} dimension in pixels without triggering app-lookup
+     * logging or legacy zero/1px replacement.
+     */
+    public static int getRealStatusBarHeight(@Nullable Resources resources) {
+        if (resources == null) {
+            return 0;
+        }
+        final Boolean prev = sSuppressSbhLog.get();
+        sSuppressSbhLog.set(Boolean.TRUE);
+        try {
+            return resources.getDimensionPixelSize(R.dimen.status_bar_height);
+        } catch (Resources.NotFoundException e) {
+            return 0;
+        } finally {
+            if (prev == null) {
+                sSuppressSbhLog.remove();
+            } else {
+                sSuppressSbhLog.set(prev);
+            }
+        }
+    }
 
     /**
      * Whether the consumed insets should be applied to the outermost view hosting the content root
@@ -229,40 +319,69 @@ public final class DesktopModeCompatUtils {
 
     /**
      * Logs the desktop inset switches once per process, to tell whether an app process really sees
-     * the property values the device was configured with. Enable with {@code log.tag.DebugTool
-     * DEBUG}.
+     * the property values the device was configured with.
      */
     private static void logSwitches() {
-        if (sLoggedSwitches || !Log.isLoggable(TAG_SWITCHES, Log.DEBUG)) {
+        final boolean logLegacy = Log.isLoggable(TAG_SWITCHES, Log.DEBUG);
+        final boolean logUnified = isDesktopInsetsLogEnabled();
+        if (sLoggedSwitches || (!logLegacy && !logUnified)) {
             return;
         }
         sLoggedSwitches = true;
-        Slog.d(TAG_SWITCHES, "process=" + ActivityThread.currentProcessName()
+        final Application app = ActivityThread.currentApplication();
+        final int targetSdk = (app != null && app.getApplicationInfo() != null)
+                ? app.getApplicationInfo().targetSdkVersion : -1;
+        final String msg = "[SWITCH] proc=" + ActivityThread.currentProcessName()
                 + " uid=" + Process.myUid()
+                + " targetSdk=" + targetSdk
+                + " split=" + SystemProperties.getBoolean(PROP_CAPTION_INSET_SPLIT, true)
+                + " autoPush=" + SystemProperties.getBoolean(PROP_CAPTION_INSET_AUTO_PUSH, true)
                 + " target=" + isCaptionInsetTargetEnabled()
                 + " listener=" + isCaptionInsetListenerEnabled()
-                + " zeroStatusBarHeight=" + SystemProperties.getBoolean(
-                        PROP_ZERO_STATUS_BAR_HEIGHT, true)
-                + " captionInsetFrameworkOnly=" + SystemProperties.getBoolean(
-                        PROP_CAPTION_INSET_FRAMEWORK_ONLY, true));
+                + " fwOnly=" + SystemProperties.getBoolean(PROP_CAPTION_INSET_FRAMEWORK_ONLY, true)
+                + " zeroSbh=" + SystemProperties.getBoolean(PROP_ZERO_STATUS_BAR_HEIGHT, true)
+                + " sbhRepl=" + getStatusBarHeightReplacement()
+                + " sbhUncond=" + SystemProperties.getBoolean(
+                        PROP_STATUS_BAR_HEIGHT_UNCONDITIONAL, true);
+        if (logLegacy) {
+            Slog.d(TAG_SWITCHES, msg);
+        }
+        if (logUnified) {
+            Slog.d(TAG_DESKTOP_INSETS, msg);
+        }
     }
 
     /**
-     * Whether the given resource should resolve to 0 for the given configuration.
-     *
-     * <p>Desktop (freeform) windows are not covered by the system status bar - the only thing on
-     * top of them is the window decoration caption bar, which is reported to apps as the
-     * {@code captionBar} inset. Apps written for the phone full screen model still reserve
-     * {@code @android:dimen/status_bar_height} inside their own content, and that placeholder then
-     * shows up as a gap between the caption bar and the app's own header. Making the resource
-     * resolve to 0 for those windows removes the placeholder at its source, i.e. without having to
-     * maintain a list of apps.
-     *
-     * <p>Windows that still reach the top of the display (maximized or immersive windows that are
-     * covered by the real status bar) keep the real value.
+     * Logs a deduplicated {@code WindowMetricsController} inset adjustment summary under
+     * {@link #TAG_DESKTOP_INSETS}.
      */
+    public static void logWindowMetricsInsets(@NonNull Rect bounds, int rawCap, int rawSb,
+            int rawSbMax, boolean splitEnabled, int effSb, int outCap, int outSb, int outSbMax) {
+        if (!isDesktopInsetsLogEnabled()) {
+            return;
+        }
+        final String sig = bounds.toShortString() + "/" + rawCap + "/" + rawSb + "/" + rawSbMax
+                + "/" + splitEnabled + "/" + effSb + "/" + outCap + "/" + outSb + "/" + outSbMax;
+        synchronized (sLoggedMetricsSignatures) {
+            if (sLoggedMetricsSignatures.contains(sig)
+                    || sLoggedMetricsSignatures.size() >= MAX_LOOKUP_SIGNATURES) {
+                return;
+            }
+            sLoggedMetricsSignatures.add(sig);
+        }
+        Slog.d(TAG_DESKTOP_INSETS, "[METRICS] proc=" + ActivityThread.currentProcessName()
+                + " bounds=" + bounds.toShortString()
+                + " rawCap=" + rawCap
+                + " rawSb=" + rawSb + "/" + rawSbMax
+                + " split=" + splitEnabled
+                + " effSb=" + effSb
+                + " -> outCap=" + outCap
+                + " outSb=" + outSb + "/" + outSbMax);
+    }
+
     /**
-     * Value, in px, that the status bar height resources should resolve to for the given window.
+     * Value, in px, that the status bar height resources should resolve to for the given window
+     * when the legacy zero/1px model is active ({@link #PROP_CAPTION_INSET_SPLIT} disabled).
      */
     public static int getStatusBarHeightReplacement() {
         return SystemProperties.getInt(PROP_STATUS_BAR_HEIGHT_REPLACEMENT,
@@ -277,8 +396,11 @@ public final class DesktopModeCompatUtils {
                 && resId != R.dimen.status_bar_height_default) {
             return false;
         }
+        if (Boolean.TRUE.equals(sSuppressSbhLog.get())) {
+            return false;
+        }
         final boolean result = shouldZeroStatusBarHeightForConfig(config);
-        if (Log.isLoggable(TAG_STATUS_BAR_HEIGHT, Log.DEBUG)) {
+        if (Log.isLoggable(TAG_STATUS_BAR_HEIGHT, Log.DEBUG) || isDesktopInsetsLogEnabled()) {
             logStatusBarHeightLookup(resId, config, result);
         }
         return result;
@@ -288,6 +410,11 @@ public final class DesktopModeCompatUtils {
         // Only app processes: system components (SystemUI, WMS) legitimately ask for the real
         // status bar height while laying out a per-window context.
         if (Process.myUid() < Process.FIRST_APPLICATION_UID) {
+            return false;
+        }
+        // In the split-caption model, apps keep the real status_bar_height* resources so the bottom
+        // portion of the caption bar behaves like the phone status bar.
+        if (isCaptionInsetSplitEnabled()) {
             return false;
         }
         if (!SystemProperties.getBoolean(PROP_ZERO_STATUS_BAR_HEIGHT, true)) {
@@ -307,39 +434,52 @@ public final class DesktopModeCompatUtils {
         return SystemProperties.getBoolean(PROP_STATUS_BAR_HEIGHT_UNCONDITIONAL, true);
     }
 
+    private static String statusBarHeightResName(int resId) {
+        if (resId == R.dimen.status_bar_height) return "status_bar_height";
+        if (resId == R.dimen.status_bar_height_portrait) return "status_bar_height_portrait";
+        if (resId == R.dimen.status_bar_height_landscape) return "status_bar_height_landscape";
+        if (resId == R.dimen.status_bar_height_default) return "status_bar_height_default";
+        return "0x" + Integer.toHexString(resId);
+    }
+
     /**
      * Logs a lookup of the status bar height resources, so it can be told apart which apps read
-     * them at runtime (and are therefore covered by the zeroing) from the ones that get the value
-     * through another path (XML references, values cached at process start, ...).
+     * them at runtime from the ones that get the value through another path (hardcoded values,
+     * XML references, ...).
      */
     private static void logStatusBarHeightLookup(int resId, @NonNull Configuration config,
             boolean result) {
-        if (sStatusBarHeightLookupLogCount >= MAX_STATUS_BAR_HEIGHT_LOOKUP_LOGS) {
-            return;
-        }
         final WindowConfiguration winConfig = config.windowConfiguration;
         final int windowingMode = winConfig.getWindowingMode();
-        // Log the first lookup of every distinct (res, windowing mode, result) combination instead
-        // of the first N lookups: an app typically reads the value once per screen, so a plain cap
-        // would hide the interesting reads behind the ones of the first screen.
-        final String signature = resId + "/" + windowingMode + "/" + result;
-        if (sLoggedLookupSignatures.contains(signature)) {
-            return;
+        final boolean splitEnabled = isCaptionInsetSplitEnabled();
+        // Log the first lookup of every distinct (res, windowing mode, split, result) combination.
+        final String signature = resId + "/" + windowingMode + "/" + splitEnabled + "/" + result;
+        final boolean reachedCap;
+        synchronized (sLoggedLookupSignatures) {
+            if (sStatusBarHeightLookupLogCount >= MAX_STATUS_BAR_HEIGHT_LOOKUP_LOGS
+                    || sLoggedLookupSignatures.contains(signature)
+                    || sLoggedLookupSignatures.size() >= MAX_LOOKUP_SIGNATURES) {
+                return;
+            }
+            sLoggedLookupSignatures.add(signature);
+            sStatusBarHeightLookupLogCount++;
+            reachedCap = sStatusBarHeightLookupLogCount >= MAX_STATUS_BAR_HEIGHT_LOOKUP_LOGS;
         }
-        if (sLoggedLookupSignatures.size() >= MAX_LOOKUP_SIGNATURES) {
-            return;
-        }
-        sLoggedLookupSignatures.add(signature);
-        sStatusBarHeightLookupLogCount++;
-        Slog.d(TAG_STATUS_BAR_HEIGHT, "process=" + ActivityThread.currentProcessName()
+        final String msg = "[SBH] proc=" + ActivityThread.currentProcessName()
                 + " uid=" + Process.myUid()
-                + " res=0x" + Integer.toHexString(resId)
+                + " res=" + statusBarHeightResName(resId)
                 + " mode=" + windowingMode
                 + " bounds=" + winConfig.getBounds().toShortString()
-                + " value=" + getStatusBarHeightReplacement()
-                + " zero=" + result
-                + (sStatusBarHeightLookupLogCount >= MAX_STATUS_BAR_HEIGHT_LOOKUP_LOGS
-                        ? " (no further lookups will be logged)" : ""));
+                + " split=" + splitEnabled
+                + " replaced=" + result
+                + " val=" + (result ? (getStatusBarHeightReplacement() + "px") : "real")
+                + (reachedCap ? " (no further lookups will be logged)" : "");
+        if (Log.isLoggable(TAG_STATUS_BAR_HEIGHT, Log.DEBUG)) {
+            Slog.d(TAG_STATUS_BAR_HEIGHT, msg);
+        }
+        if (isDesktopInsetsLogEnabled()) {
+            Slog.d(TAG_DESKTOP_INSETS, msg);
+        }
     }
 
     private static boolean isConfigurationDecoupled(@NonNull ActivityInfo info,
