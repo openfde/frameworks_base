@@ -22,11 +22,13 @@ import static android.view.View.SYSTEM_UI_FLAG_VISIBLE;
 import static android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING;
 
 import android.annotation.NonNull;
+import android.annotation.Nullable;
 import android.app.ResourcesManager;
 import android.app.WindowConfiguration;
 import android.content.Context;
 import android.content.res.CompatibilityInfo;
 import android.content.res.Configuration;
+import android.content.res.Resources;
 import android.graphics.Insets;
 import android.graphics.Rect;
 import android.os.IBinder;
@@ -98,8 +100,9 @@ public final class WindowMetricsController {
             activityType = winConfig.getActivityType();
         }
         final IBinder token = Context.getToken(mContext);
+        final Resources resources = mContext.getResources();
         final Supplier<WindowInsets> insetsSupplier = () -> getWindowInsetsFromServerForDisplay(
-                mContext.getDisplayId(), token, bounds, isScreenRound, activityType);
+                mContext.getDisplayId(), token, bounds, isScreenRound, activityType, resources);
         return new WindowMetrics(new Rect(bounds), insetsSupplier, density);
     }
 
@@ -111,10 +114,11 @@ public final class WindowMetricsController {
      * @param bounds the window bounds to calculate insets for
      * @param isScreenRound if the display identified by displayId is round
      * @param activityType the activity type of the window to calculate insets for
+     * @param resources optional resources for resolving the real status bar height in split mode
      * @return WindowInsets calculated for the given window bounds, on the given display
      */
     private static WindowInsets getWindowInsetsFromServerForDisplay(int displayId, IBinder token,
-            Rect bounds, boolean isScreenRound, int activityType) {
+            Rect bounds, boolean isScreenRound, int activityType, @Nullable Resources resources) {
         try {
             final InsetsState insetsState = new InsetsState();
             WindowManagerGlobal.getWindowManagerService().getWindowInsets(
@@ -130,19 +134,52 @@ public final class WindowMetricsController {
                     null /* idSideMap */);
             // The window decoration caption bar is applied by the framework as padding of the
             // window content (see DecorView#updateColorViews), so keep it out of what apps can
-            // read here as well; otherwise an app that reserves the caption height itself pads
-            // twice.
-            if (DesktopModeCompatUtils.isCaptionInsetFrameworkOnly()) {
+            // read here as well; in split mode expose the simulated status-bar portion via
+            // statusBars() so WindowMetrics stays consistent with ViewRootImpl.
+            final boolean hideCaption = DesktopModeCompatUtils.isCaptionInsetFrameworkOnly();
+            final boolean splitEnabled = DesktopModeCompatUtils.isCaptionInsetSplitEnabled();
+            if (hideCaption || splitEnabled) {
                 final int captionTop = insets.getInsetsIgnoringVisibility(
                         WindowInsets.Type.captionBar()).top;
                 if (captionTop > 0
                         && (((insets.getForceConsumingTypes() & WindowInsets.Type.captionBar()) != 0)
                                 || insets.isForceConsumingOpaqueCaptionBar())) {
-                    insets = new WindowInsets.Builder(insets)
-                            .setInsets(WindowInsets.Type.captionBar(), Insets.NONE)
-                            .setInsetsIgnoringVisibility(
-                                    WindowInsets.Type.captionBar(), Insets.NONE)
-                            .build();
+                    final Insets rawSb = insets.getInsets(WindowInsets.Type.statusBars());
+                    final Insets rawSbMax = insets.getInsetsIgnoringVisibility(
+                            WindowInsets.Type.statusBars());
+                    final int realSbHeight = splitEnabled
+                            ? DesktopModeCompatUtils.getRealStatusBarHeight(resources) : 0;
+                    final int effectiveSbTop = Math.min(realSbHeight, captionTop);
+                    final boolean injectSb = splitEnabled && effectiveSbTop > 0
+                            && (rawSb.top < effectiveSbTop || rawSbMax.top < effectiveSbTop);
+                    if (hideCaption || injectSb) {
+                        final WindowInsets.Builder builder = new WindowInsets.Builder(insets);
+                        if (hideCaption) {
+                            builder.setInsets(WindowInsets.Type.captionBar(), Insets.NONE)
+                                    .setInsetsIgnoringVisibility(
+                                            WindowInsets.Type.captionBar(), Insets.NONE);
+                        }
+                        if (injectSb) {
+                            builder.setInsets(WindowInsets.Type.statusBars(),
+                                            Insets.of(rawSb.left,
+                                                    Math.max(rawSb.top, effectiveSbTop),
+                                                    rawSb.right, rawSb.bottom))
+                                    .setInsetsIgnoringVisibility(WindowInsets.Type.statusBars(),
+                                            Insets.of(rawSbMax.left,
+                                                    Math.max(rawSbMax.top, effectiveSbTop),
+                                                    rawSbMax.right, rawSbMax.bottom))
+                                    .setVisible(WindowInsets.Type.statusBars(), true);
+                        }
+                        insets = builder.build();
+                    }
+                    if (DesktopModeCompatUtils.isDesktopInsetsLogEnabled()) {
+                        DesktopModeCompatUtils.logWindowMetricsInsets(bounds, captionTop,
+                                rawSb.top, rawSbMax.top, splitEnabled, effectiveSbTop,
+                                insets.getInsets(WindowInsets.Type.captionBar()).top,
+                                insets.getInsets(WindowInsets.Type.statusBars()).top,
+                                insets.getInsetsIgnoringVisibility(
+                                        WindowInsets.Type.statusBars()).top);
+                    }
                 }
             }
             return insets;
@@ -180,7 +217,7 @@ public final class WindowMetricsController {
                     currentDisplayInfo.displayId, null /* token */,
                     new Rect(0, 0, currentDisplayInfo.getNaturalWidth(),
                             currentDisplayInfo.getNaturalHeight()), isScreenRound,
-                    ACTIVITY_TYPE_UNDEFINED);
+                    ACTIVITY_TYPE_UNDEFINED, mContext.getResources());
             // Set the hardware-provided insets. Always with the ROTATION_0 result.
             DisplayCutout cutout = currentDisplayInfo.displayCutout;
             if (cutout != null && currentDisplayInfo.rotation != ROTATION_0) {
