@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+ /*
+ * Copyright 2026, The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+ * Redesigned ResolverDialog layout, styled like a desktop (GNOME) "choose an app" dialog:
+ *  - top bar with a cancel button, a centered title and a green "open" button,
+ *  - a search box to filter the app list,
+ *  - a centered heading ("Choose an app to open <file>"),
+ *  - the resolver list (wrapped so it shows a highlighted "last used" row and
+ *    "Recommended apps" / "Other apps" section headers),
+ *  - a bottom bar with an "Always use for this file type" toggle.
+ -->
+<LinearLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@id/contentPanel"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:orientation="vertical"
+    android:background="@drawable/resolver_dialog_window_bg">
+
+    <!-- Top bar: cancel button, centered title, OK button. The background only rounds the
+         top corners; the radius matches the window background so all four card corners
+         stay uniform. -->
+    <RelativeLayout
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/resolver_dialog_topbar_height"
+        android:background="@drawable/resolver_dialog_topbar_bg">
+
+        <TextView
+            android:id="@+id/resolver_dialog_cancel"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignParentStart="true"
+            android:layout_centerVertical="true"
+            android:layout_marginStart="12dp"
+            android:minWidth="@dimen/resolver_dialog_button_min_width"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:background="@drawable/resolver_dialog_cancel_button_bg"
+            android:text="@string/resolver_dialog_cancel"
+            android:textColor="@color/resolver_dialog_text_primary"
+            android:textSize="@dimen/resolver_dialog_button_text_size" />
+
+        <TextView
+            android:id="@+id/resolver_dialog_title"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_centerInParent="true"
+            android:fontFamily="@android:string/config_headlineFontFamilyMedium"
+            android:text="@string/resolver_dialog_title"
+            android:textColor="@color/resolver_dialog_text_primary"
+            android:textSize="16sp" />
+
+        <TextView
+            android:id="@+id/resolver_dialog_ok"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_alignParentEnd="true"
+            android:layout_centerVertical="true"
+            android:layout_marginEnd="12dp"
+            android:minWidth="@dimen/resolver_dialog_button_min_width"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="8dp"
+            android:paddingBottom="8dp"
+            android:gravity="center"
+            android:clickable="true"
+            android:focusable="true"
+            android:enabled="false"
+            android:background="@drawable/resolver_dialog_ok_button_bg"
+            android:text="@string/resolver_dialog_ok"
+            android:textColor="@android:color/white"
+            android:textSize="@dimen/resolver_dialog_button_text_size" />
+    </RelativeLayout>
+
+    <!-- Search box -->
+    <EditText
+        android:id="@+id/resolver_dialog_search"
+        android:layout_width="match_parent"
+        android:layout_height="@dimen/resolver_dialog_search_height"
+        android:layout_marginStart="12dp"
+        android:layout_marginTop="10dp"
+        android:layout_marginEnd="12dp"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/resolver_dialog_search_bg"
+        android:paddingStart="12dp"
+        android:paddingEnd="12dp"
+        android:gravity="center_vertical"
+        android:hint="@string/resolver_dialog_search_hint"
+        android:textColor="@color/resolver_dialog_text_primary"
+        android:textColorHint="@color/resolver_dialog_text_secondary"
+        android:textSize="14sp"
+        android:inputType="text"
+        android:imeOptions="actionSearch"
+        android:singleLine="true"
+        android:drawableStart="@drawable/ic_search_api_material"
+        android:drawablePadding="8dp"
+        android:importantForAutofill="no" />
+
+    <!-- Heading: "Choose an app to open <file>" -->
+    <TextView
+        android:id="@+id/title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:layout_marginBottom="6dp"
+        android:gravity="center"
+        android:paddingStart="16dp"
+        android:paddingEnd="16dp"
+        android:accessibilityHeading="true"
+        android:fontFamily="@android:string/config_headlineFontFamilyMedium"
+        android:textColor="@color/resolver_dialog_text_primary"
+        android:textSize="16sp" />
+
+    <!-- App list (profile pager) -->
+    <TabHost
+        android:id="@+id/profile_tabhost"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="?attr/colorBackground">
+        <LinearLayout
+            android:orientation="vertical"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent">
+            <TabWidget
+                android:id="@android:id/tabs"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:tabStripEnabled="false"
+                android:paddingHorizontal="4dp"
+                android:visibility="gone" />
+            <FrameLayout
+                android:id="@android:id/tabcontent"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1">
+                <com.android.internal.app.ResolverViewPager
+                    android:id="@+id/profile_pager"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent" />
+            </FrameLayout>
+        </LinearLayout>
+    </TabHost>
+
+    <!-- Bottom bar: "always use for this file type" toggle. Kept transparent so the
+         rounded bottom corners of the window background show through. -->
+    <LinearLayout
+        android:id="@+id/button_bar_container"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical">
+        <View
+            android:id="@+id/resolver_button_bar_divider"
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/resolver_dialog_divider" />
+        <LinearLayout
+            android:id="@+id/button_bar"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="horizontal"
+            android:gravity="center_vertical"
+            android:paddingStart="16dp"
+            android:paddingEnd="16dp"
+            android:paddingTop="10dp"
+            android:paddingBottom="12dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+                <TextView
+                    android:id="@+id/resolver_dialog_always_label"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/resolver_dialog_always_for_type"
+                    android:textColor="@color/resolver_dialog_text_primary"
+                    android:textSize="14sp" />
+                <TextView
+                    android:id="@+id/resolver_dialog_file_type"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone"
+                    android:textColor="@color/resolver_dialog_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <Switch
+                android:id="@+id/resolver_dialog_always_switch"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content" />
+
+            <!-- The legacy once/always buttons are hidden: the OK button and the toggle
+                 above replace them, but the existing button bar logic still looks them up. -->
+            <Button
+                android:id="@+id/button_once"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:visibility="gone"
+                android:text="@string/activity_resolver_use_once" />
+            <Button
+                android:id="@+id/button_always"
+                android:layout_width="0dp"
+                android:layout_height="0dp"
+                android:visibility="gone"
+                android:text="@string/activity_resolver_use_always" />
+        </LinearLayout>
+    </LinearLayout>
+</LinearLayout>

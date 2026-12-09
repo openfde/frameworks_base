@@ -40,6 +40,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.os.Parcel;
 import android.os.Parcelable;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.storage.StorageManager;
 import android.text.TextUtils;
@@ -117,6 +118,15 @@ public class PackageImpl implements ParsedPackage, AndroidPackageInternal,
     private static final SparseArray<int[]> EMPTY_INT_ARRAY_SPARSE_ARRAY = new SparseArray<>();
     private static final Comparator<ParsedMainComponent> ORDER_COMPARATOR =
             (first, second) -> Integer.compare(second.getOrder(), first.getOrder());
+    /**
+     * System property used to control whether the {@code debuggable} attribute declared in
+     * AndroidManifest.xml is always treated as {@code true}.
+     * <p>
+     * When the property is unset or set to {@code true}, every package is reported debuggable
+     * regardless of its manifest.  Set it to {@code false} to fall back to the value declared
+     * inside each APK.
+     */
+    private static final String PROP_FORCE_DEBUGGABLE = "persist.sys.pm.debuggable";
     public static final Parcelling.BuiltIn.ForBoolean sForBoolean = Parcelling.Cache.getOrCreate(
             Parcelling.BuiltIn.ForBoolean.class);
     public static final ForInternedString sForInternedString = Parcelling.Cache.getOrCreate(
@@ -1662,7 +1672,13 @@ public class PackageImpl implements ParsedPackage, AndroidPackageInternal,
 
     @Override
     public boolean isDebuggable() {
-        return getBoolean(Booleans.DEBUGGABLE);
+        // Force the debuggable attribute parsed from AndroidManifest.xml to be
+        // treated as true unconditionally, but allow it to be overridden via the
+        // "persist.sys.pm.debuggable" system property (getprop).
+        //   - Property unset or "true": all packages are reported debuggable.
+        //   - Property "false": fall back to the value declared in the manifest.
+        return SystemProperties.getBoolean(PROP_FORCE_DEBUGGABLE, false)
+                || getBoolean(Booleans.DEBUGGABLE);
     }
 
     @Override

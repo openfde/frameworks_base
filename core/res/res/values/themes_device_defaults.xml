@@ -2626,6 +2626,23 @@ easier.
         <item name="windowLightNavigationBar">true</item>
     </style>
 
+    <!-- Theme used by the floating ResolverDialog: desktop-style dark card. The base
+         attributes come from Theme.DeviceDefault.Resolver (floating window, dim, ...);
+         here the key colors are forced to the dialog's fixed dark palette so that
+         ?attr/colorBackground-based views (app list, empty states, ...) render dark. -->
+    <style name="Theme.DeviceDefault.ResolverDialog" parent="Theme.DeviceDefault.Resolver">
+        <item name="android:colorBackground">@color/resolver_dialog_background</item>
+        <item name="colorBackground">@color/resolver_dialog_background</item>
+        <item name="android:textColorPrimary">@color/resolver_dialog_text_primary</item>
+        <item name="android:textColorSecondary">@color/resolver_dialog_text_secondary</item>
+        <!-- Control tints (search icon, switch, text cursor) for the dark card. -->
+        <item name="colorControlNormal">@color/resolver_dialog_text_secondary</item>
+        <item name="android:colorControlNormal">@color/resolver_dialog_text_secondary</item>
+        <item name="colorControlActivated">@color/resolver_dialog_ok_button_background</item>
+        <item name="android:colorControlActivated">@color/resolver_dialog_ok_button_background</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
     <style name="Theme.DeviceDefault.Chooser" parent="Theme.DeviceDefault.Resolver">
         <item name="iconfactoryIconSize">@dimen/chooser_icon_size</item>
         <item name="iconfactoryBadgeSize">@dimen/chooser_badge_size</item>

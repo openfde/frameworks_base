@@ -2416,6 +2416,22 @@
     <string name="unread_convo_overflow" msgid="920517615597353833">"<xliff:g id="MAX_UNREAD_COUNT">%1$d</xliff:g>+"</string>
     <string name="resolver_personal_tab" msgid="2051260504014442073">"个人"</string>
     <string name="resolver_work_tab" msgid="2690019516263167035">"工作"</string>
+    <!-- Title of the resolver dialog, shown in the top bar. -->
+    <string name="resolver_dialog_title">"选择应用"</string>
+    <!-- Cancel button in the top bar of the resolver dialog. -->
+    <string name="resolver_dialog_cancel">"取消(C)"</string>
+    <!-- OK button in the top bar of the resolver dialog that opens the selected app. -->
+    <string name="resolver_dialog_ok">"打开(O)"</string>
+    <!-- Heading of the resolver dialog asking the user to pick an app to open the given file. -->
+    <string name="resolver_dialog_choose_app_for_file">"选择应用以打开 %1$s"</string>
+    <!-- Hint of the search box in the resolver dialog. -->
+    <string name="resolver_dialog_search_hint">"搜索应用"</string>
+    <!-- Section header in the resolver dialog introducing the recommended apps. -->
+    <string name="resolver_dialog_section_recommended">"推荐应用"</string>
+    <!-- Section header in the resolver dialog introducing the other apps. -->
+    <string name="resolver_dialog_section_other">"其他应用"</string>
+    <!-- Label of the toggle in the resolver dialog that makes the selected app the default for this file type. -->
+    <string name="resolver_dialog_always_for_type">"总是用于该文件类型"</string>
     <string name="resolver_personal_tab_accessibility" msgid="5739524949153091224">"个人视图"</string>
     <string name="resolver_work_tab_accessibility" msgid="4753168230363802734">"工作视图"</string>
     <string name="resolver_cross_profile_blocked" msgid="3014597376026044840">"已被 IT 管理员禁止"</string>

@@ -6643,6 +6643,23 @@
     <!-- Label of a tab on a screen. A user can tap this tab to switch to the 'Work' view (that shows their work content) if they have a work profile on their device. [CHAR LIMIT=NONE] -->
     <string name="resolver_work_tab">Work</string>
 
+    <!-- Title of the resolver dialog, shown in the top bar. [CHAR LIMIT=20] -->
+    <string name="resolver_dialog_title">Choose app</string>
+    <!-- Cancel button in the top bar of the resolver dialog. [CHAR LIMIT=12] -->
+    <string name="resolver_dialog_cancel">Cancel(C)</string>
+    <!-- OK button in the top bar of the resolver dialog that opens the selected app. [CHAR LIMIT=12] -->
+    <string name="resolver_dialog_ok">Open(O)</string>
+    <!-- Heading of the resolver dialog asking the user to pick an app to open the given file. %1$s is the file name or file type. [CHAR LIMIT=NONE] -->
+    <string name="resolver_dialog_choose_app_for_file">Choose an app to open %1$s</string>
+    <!-- Hint of the search box in the resolver dialog. [CHAR LIMIT=20] -->
+    <string name="resolver_dialog_search_hint">Search apps</string>
+    <!-- Section header in the resolver dialog introducing the recommended apps. [CHAR LIMIT=20] -->
+    <string name="resolver_dialog_section_recommended">Recommended apps</string>
+    <!-- Section header in the resolver dialog introducing the other apps. [CHAR LIMIT=20] -->
+    <string name="resolver_dialog_section_other">Other apps</string>
+    <!-- Label of the toggle in the resolver dialog that makes the selected app the default for this file type. [CHAR LIMIT=30] -->
+    <string name="resolver_dialog_always_for_type">Always use for this file type</string>
+
     <!-- Accessibility label for the personal tab button. [CHAR LIMIT=NONE] -->
     <string name="resolver_personal_tab_accessibility">Personal view</string>
     <!-- Accessibility label for the work tab button. [CHAR LIMIT=NONE] -->

@@ -327,6 +327,7 @@ import com.android.internal.R;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.app.ResolverActivity;
+import com.android.internal.app.ResolverDialogHostActivity;
 import com.android.internal.content.ReferrerIntent;
 import com.android.internal.os.TimeoutRecord;
 import com.android.internal.os.TransferPipe;
@@ -1846,7 +1847,8 @@ final class ActivityRecord extends WindowToken {
     }
 
     static boolean isResolverActivity(String className) {
-        return ResolverActivity.class.getName().equals(className);
+        return ResolverActivity.class.getName().equals(className)
+                || ResolverDialogHostActivity.class.getName().equals(className);
     }
 
     boolean isResolverOrDelegateActivity() {
@@ -1857,6 +1859,11 @@ final class ActivityRecord extends WindowToken {
     boolean isResolverOrChildActivity() {
         if (!"android".equals(packageName)) {
             return false;
+        }
+        // The dialog-based host is not a ResolverActivity subclass, so it has to be checked
+        // explicitly like the classic ResolverActivity-based resolvers.
+        if (ResolverDialogHostActivity.class.getName().equals(mActivityComponent.getClassName())) {
+            return true;
         }
         try {
             return ResolverActivity.class.isAssignableFrom(

@@ -6627,4 +6627,19 @@
   <java-symbol type="drawable" name="ic_cross_device_sync_airplane" />
   <!-- Disable the Video Capability over IWLAN when Wi-Fi Calling is turned off  -->
   <java-symbol type="bool" name="config_disable_video_capability_when_wfc_off" />
+  <!-- Desktop-style ResolverDialog (com.android.internal.app.ResolverDialog) -->
+  <java-symbol type="id" name="resolver_dialog_always_switch" />
+  <java-symbol type="id" name="resolver_dialog_cancel" />
+  <java-symbol type="id" name="resolver_dialog_file_type" />
+  <java-symbol type="id" name="resolver_dialog_ok" />
+  <java-symbol type="id" name="resolver_dialog_row_icon" />
+  <java-symbol type="id" name="resolver_dialog_row_label" />
+  <java-symbol type="id" name="resolver_dialog_search" />
+  <java-symbol type="layout" name="resolver_dialog" />
+  <java-symbol type="layout" name="resolver_dialog_highlight_row" />
+  <java-symbol type="layout" name="resolver_dialog_section_header" />
+  <java-symbol type="string" name="resolver_dialog_choose_app_for_file" />
+  <java-symbol type="string" name="resolver_dialog_section_other" />
+  <java-symbol type="string" name="resolver_dialog_section_recommended" />
+  <java-symbol type="style" name="Theme.DeviceDefault.ResolverDialog" />
   </resources>

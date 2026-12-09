@@ -1097,6 +1097,19 @@
     <dimen name="resolver_empty_state_container_padding_bottom">8dp</dimen>
     <dimen name="resolver_profile_tab_margin">4dp</dimen>
 
+    <!-- ResolverDialog: metrics for the redesigned dialog chrome. -->
+    <dimen name="resolver_dialog_corner_radius">16dp</dimen>
+    <dimen name="resolver_dialog_topbar_height">56dp</dimen>
+    <dimen name="resolver_dialog_search_height">40dp</dimen>
+    <dimen name="resolver_dialog_search_corner_radius">10dp</dimen>
+    <dimen name="resolver_dialog_button_corner_radius">8dp</dimen>
+    <dimen name="resolver_dialog_button_min_width">76dp</dimen>
+    <dimen name="resolver_dialog_button_text_size">14sp</dimen>
+    <dimen name="resolver_dialog_icon_size">36dp</dimen>
+    <dimen name="resolver_dialog_row_min_height">56dp</dimen>
+    <dimen name="resolver_dialog_highlight_corner_radius">10dp</dimen>
+    <dimen name="resolver_dialog_section_text_size">14sp</dimen>
+
     <dimen name="chooser_action_button_icon_size">18dp</dimen>
 
     <!-- For main built-in Waterfall Display -->

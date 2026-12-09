@@ -233,6 +233,19 @@
     <!-- Resolver/Chooser -->
     <color name="resolver_text_color_secondary_dark">#ffC4C6C6</color>
 
+    <!-- ResolverDialog: fixed dark palette for the redesigned dialog chrome. -->
+    <color name="resolver_dialog_background">#FF34363A</color>
+    <color name="resolver_dialog_topbar_background">#FF3A3D42</color>
+    <color name="resolver_dialog_search_background">#FF2B2D31</color>
+    <color name="resolver_dialog_cancel_button_background">#FF4A4D52</color>
+    <color name="resolver_dialog_cancel_button_background_pressed">#FF575B61</color>
+    <color name="resolver_dialog_ok_button_background">#FF43A047</color>
+    <color name="resolver_dialog_ok_button_background_pressed">#FF388E3C</color>
+    <color name="resolver_dialog_highlight_row_background">#FF3D4A2F</color>
+    <color name="resolver_dialog_text_primary">#FFE8EAED</color>
+    <color name="resolver_dialog_text_secondary">#FF9AA0A6</color>
+    <color name="resolver_dialog_divider">#FF45484D</color>
+
     <!-- Color for personal app suspension notification button text and icon tint. -->
     <color name="personal_apps_suspension_notification_color">#1A73E8</color>
 
