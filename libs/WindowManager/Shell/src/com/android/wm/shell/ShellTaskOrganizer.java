@@ -1235,6 +1235,19 @@ public class ShellTaskOrganizer extends TaskOrganizer {
     }
 
     /**
+     * Gets the surface of the running task with the given id, or {@code null} when the task is not
+     * observed. Used by the overview presentation to move a task surface without changing how the
+     * task is managed.
+     */
+    @Nullable
+    public SurfaceControl getTaskLeash(int taskId) {
+        synchronized (mLock) {
+            final TaskAppearedInfo info = mTasks.get(taskId);
+            return info != null ? info.getLeash() : null;
+        }
+    }
+
+    /**
      * Shows/hides the given task surface.  Not for general use as changing the task visibility may
      * conflict with other Transitions.  This is currently ONLY used to temporarily hide a task
      * while a drag is in session.

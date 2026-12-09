@@ -1897,6 +1897,16 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
                 mMixers.get(i).handleFinishRecents(returningToApp, wct, t);
             }
 
+            if (!returningToApp
+                    && com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                            .isOverviewSessionActive()) {
+                // Atomically apply Home translucency + non-selected desk hiding inside the finish
+                // WCT (before WM Core commits transition visibility) so non-source desks never
+                // wake up and the active source desk never moves to back / flickers hidden.
+                com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                        .applyToFinishWct(wct);
+            }
+
             if (!wct.isEmpty()) {
                 if (requiresBookendTransition) {
                     ProtoLog.v(ShellProtoLogGroup.WM_SHELL_RECENTS_TRANSITION,
@@ -1936,9 +1946,23 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
             // finish transaction to ensure that it's applied after the default finish transaction
             // created for the bookend transition (if it's used)
             mFinishTransaction.merge(mPendingFinishTransaction);
+            if (com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                    .isOverviewSessionActive()) {
+                // Keep presented overview surfaces at their exploded stage coordinates and keep
+                // RootHomeTask elevated in the exact same atomic SurfaceFlinger commit.
+                com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                        .applyToFinishTransaction(mFinishTransaction);
+            }
 
             cleanUp();
             finishCb.onTransitionFinished(wct);
+            if (com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                    .isOverviewSessionActive()) {
+                // mOrganizer.finishTransition(wct) is synchronous; immediately re-assert elevated
+                // Home layer + exploded task bounds in the exact same VSYNC frame before composite.
+                com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                        .onFinishCompleted();
+            }
             if (runnerFinishCb != null) {
                 try {
                     ProtoLog.v(ShellProtoLogGroup.WM_SHELL_RECENTS_TRANSITION,
@@ -2019,6 +2043,11 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
             // surface to match the leash. Otherwise, there will be a flicker before the
             // visibility gets committed in Core when using split-screen (in splitscreen,
             // the leaf-tasks are not "independent" so aren't hidden by normal setup).
+            if (task.mTaskInfo != null
+                    && com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                            .shouldKeepVisibleOnRecentsFinish(task.mTaskInfo.taskId)) {
+                return;
+            }
             finishTransaction.hide(task.mTaskSurface);
         }
 
