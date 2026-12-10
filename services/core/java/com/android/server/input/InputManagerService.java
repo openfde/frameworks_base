@@ -1460,12 +1460,12 @@ public class InputManagerService extends IInputManager.Stub
     // no longer auto-switch to pointer mode: they request RELATIVE pointer capture first,
     // which rewrites the sole pointer device's source from SOURCE_MOUSE (0x2002) to
     // SOURCE_MOUSE_RELATIVE (0x20004), and only then enumerate input devices. The manual
-    // workaround is a double ESC (first press pops up the exit-confirm dialog, second press
-    // dismisses it and re-enters the session, which re-runs the app's mouse detection)
-    // followed by moving the mouse. This reproduces that sequence automatically.
+    // workaround is to leave and re-enter the remote session (which re-runs the app's mouse
+    // detection) and then move the mouse. This reproduces that sequence automatically:
+    // a windowless activity cycles the app's Activity focus invisibly, then relative mouse
+    // motion is injected through the wayland pointer pipe (EventHub layer).
     //
-    // Mechanism names below are generic; the concrete double-ESC sequence is a strategy
-    // specific to apps with that UI behavior, so target packages are configurable.
+    // Mechanism names are generic; target packages are configurable.
     private static final String AUTO_POINTER_PACKAGES_DEFAULT = "youqu.android.todesk";
     private static final long AUTO_POINTER_COOLDOWN_MS = 10_000L;
     private final Object mAutoPointerLock = new Object();
@@ -1519,7 +1519,7 @@ public class InputManagerService extends IInputManager.Stub
 
     private void maybeScheduleAutoPointerModeSwitch() {
         // Atomic check-and-set: requestPointerCapture arrives on the binder thread pool,
-        // and two threads must not both schedule the sequence (double ESC dialog loop).
+        // and two threads must not both schedule the recovery sequence.
         synchronized (mAutoPointerLock) {
             if (mAutoPointerInFlight) {
                 return;
@@ -1532,36 +1532,47 @@ public class InputManagerService extends IInputManager.Stub
             mAutoPointerLastRunMs = now;
         }
 
-        // All gaps are system-property tunable because the sequence is timing sensitive.
         final long d1 = SystemProperties.getLong("persist.openfde.auto_pointer_delay_ms", 5000L);
-        final long g1 = SystemProperties.getLong("persist.openfde.auto_pointer_esc_gap_ms", 600L);
-        final long g2 = SystemProperties.getLong("persist.openfde.auto_pointer_move_gap_ms", 100L);
-        Slog.i("fde_mouse_probe", "auto-pointer: schedule ESC x2 + mouse move"
-                + " delay=" + d1 + " escGap=" + g1 + " moveGap=" + g2);
+        final long settleMs = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_focus_settle_ms", 80L);
+        final long firstMoveGap = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_first_move_gap_ms", 80L);
+        Slog.i("fde_mouse_probe", "auto-pointer: schedule focus cycle + mouse move"
+                + " delay=" + d1 + " settle=" + settleMs + " firstMoveGap=" + firstMoveGap);
 
-        mHandler.postDelayed(this::injectEscapeKey, d1);
-        mHandler.postDelayed(this::injectEscapeKey, d1 + g1);
-        // Three staggered rounds of injected mouse motion, to cover the whole detection
-        // window between "dialog dismissed / remote session re-entered" and "pointer
-        // capture requested again". A single round is easy to miss that window.
-        for (int i = 0; i < 3; i++) {
-            mHandler.postDelayed(this::injectRelativeMouseMotion, d1 + g1 + g2 + i * 250L);
+        // Cycle the app's Activity focus through a windowless SystemUI activity. The app
+        // pauses and resumes invisibly, which makes it re-run its input-device detection.
+        mHandler.postDelayed(this::startFocusCycleActivity, d1);
+        // Staggered rounds of injected mouse motion, to cover the whole detection
+        // window between "focus restored / session re-entered" and "capture requested again".
+        // The window is short and its exact timing varies, so use several closely-spaced
+        // rounds instead of a single one to reliably hit it.
+        final int rounds = SystemProperties.getInt(
+                "persist.openfde.auto_pointer_move_rounds", 8);
+        final long roundGap = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_move_round_gap_ms", 100L);
+        final long firstMoveAt = d1 + settleMs + firstMoveGap;
+        for (int i = 0; i < rounds; i++) {
+            mHandler.postDelayed(this::injectRelativeMouseMotion, firstMoveAt + i * roundGap);
         }
         mHandler.postDelayed(() -> mAutoPointerInFlight = false,
-                d1 + g1 + g2 + 500L + 1000L);
+                firstMoveAt + rounds * roundGap + 500L + 1000L);
     }
 
-    private void injectEscapeKey() {
-        final long now = SystemClock.uptimeMillis();
-        injectEventInternal(KeyEvent.obtain(now, now, KeyEvent.ACTION_DOWN,
-                KeyEvent.KEYCODE_ESCAPE, 0 /*repeat*/, 0 /*metaState*/,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0 /*scancode*/, 0 /*flags*/,
-                InputDevice.SOURCE_KEYBOARD, null /*characters*/));
-        injectEventInternal(KeyEvent.obtain(now, now + 80, KeyEvent.ACTION_UP,
-                KeyEvent.KEYCODE_ESCAPE, 0 /*repeat*/, 0 /*metaState*/,
-                KeyCharacterMap.VIRTUAL_KEYBOARD, 0 /*scancode*/, 0 /*flags*/,
-                InputDevice.SOURCE_KEYBOARD, null /*characters*/));
-        Slog.i("fde_mouse_probe", "auto-pointer: injected ESC");
+    private void startFocusCycleActivity() {
+        final Intent intent = new Intent();
+        intent.setClassName("com.android.systemui",
+                "com.android.systemui.autopointer.AutoPointerFocusActivity");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        final long token = Binder.clearCallingIdentity();
+        try {
+            mContext.startActivityAsUser(intent, UserHandle.CURRENT);
+            Slog.i("fde_mouse_probe", "auto-pointer: started focus-cycle activity");
+        } catch (Exception e) {
+            Slog.w("fde_mouse_probe", "auto-pointer: failed to start focus-cycle activity", e);
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
     }
 
     private void injectRelativeMouseMotion() {
@@ -1571,20 +1582,6 @@ public class InputManagerService extends IInputManager.Stub
         mNative.injectPointerMotion(8 /*steps*/, 3 /*dx*/, 2 /*dy*/);
         Slog.i("fde_mouse_probe", "auto-pointer: injected pointer motion via EventHub"
                 + " (steps=8 dx=3 dy=2)");
-    }
-
-    private void injectEventInternal(InputEvent event) {
-        try {
-            final int result = mNative.injectInputEvent(event, false /* injectIntoUid */,
-                    -1 /* targetUid */, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC,
-                    0 /* timeoutMillis */, WindowManagerPolicy.FLAG_DISABLE_KEY_REPEAT,
-                    Process.myPid(), Process.SYSTEM_UID);
-            if (result != InputEventInjectionResult.SUCCEEDED) {
-                Slog.i("fde_mouse_probe", "auto-pointer: injection result=" + result);
-            }
-        } catch (Exception e) {
-            Slog.w("fde_mouse_probe", "auto-pointer: injection failed", e);
-        }
     }
 
     public void setInputDispatchMode(boolean enabled, boolean frozen) {

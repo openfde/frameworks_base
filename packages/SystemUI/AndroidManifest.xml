@@ -494,6 +494,18 @@
             </intent-filter>
         </receiver>
 
+        <!-- FDE auto-pointer: windowless focus-cycling activity for remote-control apps. -->
+        <activity android:name=".autopointer.AutoPointerFocusActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay"
+            android:showForAllUsers="true"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:launchMode="singleTask"
+            android:taskAffinity=""
+            android:documentLaunchMode="never"
+            android:stateNotNeeded="true" />
+
         <activity android:name=".screenshot.scroll.LongScreenshotActivity"
                   android:theme="@style/LongScreenshotActivity"
                   android:process=":screenshot"
