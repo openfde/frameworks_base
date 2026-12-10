@@ -2871,6 +2871,14 @@ static void nativeRequestPointerCapture(JNIEnv* env, jobject nativeImplObj, jobj
     im->requestPointerCapture(windowToken, static_cast<PointerCaptureMode>(mode));
 }
 
+// FDE: inject a relative mouse motion into the wayland pointer pipe, so the input reader
+// produces a mouse event exactly like a host X11/wayland pointer motion would.
+static void nativeInjectPointerMotion(JNIEnv* env, jobject nativeImplObj, jint steps, jint dx,
+                                      jint dy) {
+    NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
+    im->getInputManager()->getReader().injectPointerMotion(steps, dx, dy);
+}
+
 static void nativeSetInputDispatchMode(JNIEnv* env, jobject nativeImplObj, jboolean enabled,
                                        jboolean frozen) {
     NativeInputManager* im = getNativeInputManager(env, nativeImplObj);
@@ -3744,6 +3752,7 @@ static const JNINativeMethod gInputManagerMethods[] = {
         {"setFocusedDisplay", "(I)V", (void*)nativeSetFocusedDisplay},
         {"setMinTimeBetweenUserActivityPokes", "(J)V", (void*)nativeSetUserActivityPokeInterval},
         {"requestPointerCapture", "(Landroid/os/IBinder;I)V", (void*)nativeRequestPointerCapture},
+        {"injectPointerMotion", "(III)V", (void*)nativeInjectPointerMotion},
         {"setInputDispatchMode", "(ZZ)V", (void*)nativeSetInputDispatchMode},
         {"setSystemUiLightsOut", "(Z)V", (void*)nativeSetSystemUiLightsOut},
         {"transferTouchGesture", "(Landroid/os/IBinder;Landroid/os/IBinder;ZZ)Z",

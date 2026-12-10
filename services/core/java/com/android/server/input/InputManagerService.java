@@ -110,6 +110,7 @@ import android.os.RemoteException;
 import android.os.ResultReceiver;
 import android.os.ShellCallback;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.VibrationEffect;
 import android.os.vibrator.StepSegment;
@@ -1446,8 +1447,144 @@ public class InputManagerService extends IInputManager.Stub
                 && mode != View.POINTER_CAPTURE_MODE_RELATIVE) {
             throw new IllegalArgumentException("Invalid pointer capture mode " + mode);
         }
+        if (mode == View.POINTER_CAPTURE_MODE_RELATIVE
+                && isAutoPointerTargetUid(Binder.getCallingUid())) {
+            maybeScheduleAutoPointerModeSwitch();
+        }
 
         mNative.requestPointerCapture(inputChannelToken, mode);
+    }
+
+    // --- FDE: automatic pointer-mode switch for remote-control apps -----------------
+    // Some remote-control clients (verified on ToDesk 5.4.1.0 on both real devices and FDE)
+    // no longer auto-switch to pointer mode: they request RELATIVE pointer capture first,
+    // which rewrites the sole pointer device's source from SOURCE_MOUSE (0x2002) to
+    // SOURCE_MOUSE_RELATIVE (0x20004), and only then enumerate input devices. The manual
+    // workaround is a double ESC (first press pops up the exit-confirm dialog, second press
+    // dismisses it and re-enters the session, which re-runs the app's mouse detection)
+    // followed by moving the mouse. This reproduces that sequence automatically.
+    //
+    // Mechanism names below are generic; the concrete double-ESC sequence is a strategy
+    // specific to apps with that UI behavior, so target packages are configurable.
+    private static final String AUTO_POINTER_PACKAGES_DEFAULT = "youqu.android.todesk";
+    private static final long AUTO_POINTER_COOLDOWN_MS = 10_000L;
+    private final Object mAutoPointerLock = new Object();
+    private String mAutoPointerPackagesCached;
+    private int[] mAutoPointerTargetUids = new int[0];
+    private volatile boolean mAutoPointerInFlight = false;
+    private volatile long mAutoPointerLastRunMs = 0L;
+
+    private boolean isAutoPointerTargetUid(int uid) {
+        final String packages = SystemProperties.get(
+                "persist.openfde.auto_pointer_packages", AUTO_POINTER_PACKAGES_DEFAULT);
+        synchronized (mAutoPointerLock) {
+            if (!packages.equals(mAutoPointerPackagesCached)) {
+                mAutoPointerPackagesCached = packages;
+                mAutoPointerTargetUids = resolveAutoPointerUids(packages);
+            }
+            for (int targetUid : mAutoPointerTargetUids) {
+                if (uid == targetUid) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private int[] resolveAutoPointerUids(String packages) {
+        final String[] names = packages.split(",");
+        final int[] uids = new int[names.length];
+        int count = 0;
+        final long token = Binder.clearCallingIdentity();
+        try {
+            for (String name : names) {
+                final String pkg = name.trim();
+                if (pkg.isEmpty()) {
+                    continue;
+                }
+                try {
+                    final int uid = mContext.getPackageManager().getPackageUid(pkg, 0 /*flags*/);
+                    if (uid > 0) {
+                        uids[count++] = uid;
+                    }
+                } catch (Exception e) {
+                    Slog.i("fde_mouse_probe", "auto-pointer: package not found: " + pkg);
+                }
+            }
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+        return java.util.Arrays.copyOf(uids, count);
+    }
+
+    private void maybeScheduleAutoPointerModeSwitch() {
+        // Atomic check-and-set: requestPointerCapture arrives on the binder thread pool,
+        // and two threads must not both schedule the sequence (double ESC dialog loop).
+        synchronized (mAutoPointerLock) {
+            if (mAutoPointerInFlight) {
+                return;
+            }
+            final long now = SystemClock.elapsedRealtime();
+            if (now - mAutoPointerLastRunMs < AUTO_POINTER_COOLDOWN_MS) {
+                return;
+            }
+            mAutoPointerInFlight = true;
+            mAutoPointerLastRunMs = now;
+        }
+
+        // All gaps are system-property tunable because the sequence is timing sensitive.
+        final long d1 = SystemProperties.getLong("persist.openfde.auto_pointer_delay_ms", 5000L);
+        final long g1 = SystemProperties.getLong("persist.openfde.auto_pointer_esc_gap_ms", 600L);
+        final long g2 = SystemProperties.getLong("persist.openfde.auto_pointer_move_gap_ms", 100L);
+        Slog.i("fde_mouse_probe", "auto-pointer: schedule ESC x2 + mouse move"
+                + " delay=" + d1 + " escGap=" + g1 + " moveGap=" + g2);
+
+        mHandler.postDelayed(this::injectEscapeKey, d1);
+        mHandler.postDelayed(this::injectEscapeKey, d1 + g1);
+        // Three staggered rounds of injected mouse motion, to cover the whole detection
+        // window between "dialog dismissed / remote session re-entered" and "pointer
+        // capture requested again". A single round is easy to miss that window.
+        for (int i = 0; i < 3; i++) {
+            mHandler.postDelayed(this::injectRelativeMouseMotion, d1 + g1 + g2 + i * 250L);
+        }
+        mHandler.postDelayed(() -> mAutoPointerInFlight = false,
+                d1 + g1 + g2 + 500L + 1000L);
+    }
+
+    private void injectEscapeKey() {
+        final long now = SystemClock.uptimeMillis();
+        injectEventInternal(KeyEvent.obtain(now, now, KeyEvent.ACTION_DOWN,
+                KeyEvent.KEYCODE_ESCAPE, 0 /*repeat*/, 0 /*metaState*/,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0 /*scancode*/, 0 /*flags*/,
+                InputDevice.SOURCE_KEYBOARD, null /*characters*/));
+        injectEventInternal(KeyEvent.obtain(now, now + 80, KeyEvent.ACTION_UP,
+                KeyEvent.KEYCODE_ESCAPE, 0 /*repeat*/, 0 /*metaState*/,
+                KeyCharacterMap.VIRTUAL_KEYBOARD, 0 /*scancode*/, 0 /*flags*/,
+                InputDevice.SOURCE_KEYBOARD, null /*characters*/));
+        Slog.i("fde_mouse_probe", "auto-pointer: injected ESC");
+    }
+
+    private void injectRelativeMouseMotion() {
+        // Inject through the wayland pointer pipe (EventHub layer), so the input reader
+        // produces a mouse event indistinguishable from host X11/wayland pointer motion:
+        // real device id, real source, real coordinate pipeline.
+        mNative.injectPointerMotion(8 /*steps*/, 3 /*dx*/, 2 /*dy*/);
+        Slog.i("fde_mouse_probe", "auto-pointer: injected pointer motion via EventHub"
+                + " (steps=8 dx=3 dy=2)");
+    }
+
+    private void injectEventInternal(InputEvent event) {
+        try {
+            final int result = mNative.injectInputEvent(event, false /* injectIntoUid */,
+                    -1 /* targetUid */, InputManager.INJECT_INPUT_EVENT_MODE_ASYNC,
+                    0 /* timeoutMillis */, WindowManagerPolicy.FLAG_DISABLE_KEY_REPEAT,
+                    Process.myPid(), Process.SYSTEM_UID);
+            if (result != InputEventInjectionResult.SUCCEEDED) {
+                Slog.i("fde_mouse_probe", "auto-pointer: injection result=" + result);
+            }
+        } catch (Exception e) {
+            Slog.w("fde_mouse_probe", "auto-pointer: injection failed", e);
+        }
     }
 
     public void setInputDispatchMode(boolean enabled, boolean frozen) {
