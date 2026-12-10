@@ -110,6 +110,7 @@ import android.os.RemoteException;
 import android.os.ResultReceiver;
 import android.os.ShellCallback;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.VibrationEffect;
 import android.os.vibrator.StepSegment;
@@ -1446,8 +1447,141 @@ public class InputManagerService extends IInputManager.Stub
                 && mode != View.POINTER_CAPTURE_MODE_RELATIVE) {
             throw new IllegalArgumentException("Invalid pointer capture mode " + mode);
         }
+        if (mode == View.POINTER_CAPTURE_MODE_RELATIVE
+                && isAutoPointerTargetUid(Binder.getCallingUid())) {
+            maybeScheduleAutoPointerModeSwitch();
+        }
 
         mNative.requestPointerCapture(inputChannelToken, mode);
+    }
+
+    // --- FDE: automatic pointer-mode switch for remote-control apps -----------------
+    // Some remote-control clients (verified on ToDesk 5.4.1.0 on both real devices and FDE)
+    // no longer auto-switch to pointer mode: they request RELATIVE pointer capture first,
+    // which rewrites the sole pointer device's source from SOURCE_MOUSE (0x2002) to
+    // SOURCE_MOUSE_RELATIVE (0x20004), and only then enumerate input devices. The manual
+    // workaround is to leave and re-enter the remote session (which re-runs the app's mouse
+    // detection) and then move the mouse. This reproduces that sequence automatically:
+    // a windowless activity cycles the app's Activity focus invisibly, then relative mouse
+    // motion is injected through the wayland pointer pipe (EventHub layer).
+    //
+    // Mechanism names are generic; target packages are configurable.
+    private static final String AUTO_POINTER_PACKAGES_DEFAULT = "youqu.android.todesk";
+    private static final long AUTO_POINTER_COOLDOWN_MS = 10_000L;
+    private final Object mAutoPointerLock = new Object();
+    private String mAutoPointerPackagesCached;
+    private int[] mAutoPointerTargetUids = new int[0];
+    private volatile boolean mAutoPointerInFlight = false;
+    private volatile long mAutoPointerLastRunMs = 0L;
+
+    private boolean isAutoPointerTargetUid(int uid) {
+        final String packages = SystemProperties.get(
+                "persist.openfde.auto_pointer_packages", AUTO_POINTER_PACKAGES_DEFAULT);
+        synchronized (mAutoPointerLock) {
+            if (!packages.equals(mAutoPointerPackagesCached)) {
+                mAutoPointerPackagesCached = packages;
+                mAutoPointerTargetUids = resolveAutoPointerUids(packages);
+            }
+            for (int targetUid : mAutoPointerTargetUids) {
+                if (uid == targetUid) {
+                    return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private int[] resolveAutoPointerUids(String packages) {
+        final String[] names = packages.split(",");
+        final int[] uids = new int[names.length];
+        int count = 0;
+        final long token = Binder.clearCallingIdentity();
+        try {
+            for (String name : names) {
+                final String pkg = name.trim();
+                if (pkg.isEmpty()) {
+                    continue;
+                }
+                try {
+                    final int uid = mContext.getPackageManager().getPackageUid(pkg, 0 /*flags*/);
+                    if (uid > 0) {
+                        uids[count++] = uid;
+                    }
+                } catch (Exception e) {
+                    Slog.i("fde_mouse_probe", "auto-pointer: package not found: " + pkg);
+                }
+            }
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+        return java.util.Arrays.copyOf(uids, count);
+    }
+
+    private void maybeScheduleAutoPointerModeSwitch() {
+        // Atomic check-and-set: requestPointerCapture arrives on the binder thread pool,
+        // and two threads must not both schedule the recovery sequence.
+        synchronized (mAutoPointerLock) {
+            if (mAutoPointerInFlight) {
+                return;
+            }
+            final long now = SystemClock.elapsedRealtime();
+            if (now - mAutoPointerLastRunMs < AUTO_POINTER_COOLDOWN_MS) {
+                return;
+            }
+            mAutoPointerInFlight = true;
+            mAutoPointerLastRunMs = now;
+        }
+
+        final long d1 = SystemProperties.getLong("persist.openfde.auto_pointer_delay_ms", 5000L);
+        final long settleMs = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_focus_settle_ms", 80L);
+        final long firstMoveGap = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_first_move_gap_ms", 80L);
+        Slog.i("fde_mouse_probe", "auto-pointer: schedule focus cycle + mouse move"
+                + " delay=" + d1 + " settle=" + settleMs + " firstMoveGap=" + firstMoveGap);
+
+        // Cycle the app's Activity focus through a windowless SystemUI activity. The app
+        // pauses and resumes invisibly, which makes it re-run its input-device detection.
+        mHandler.postDelayed(this::startFocusCycleActivity, d1);
+        // Staggered rounds of injected mouse motion, to cover the whole detection
+        // window between "focus restored / session re-entered" and "capture requested again".
+        // The window is short and its exact timing varies, so use several closely-spaced
+        // rounds instead of a single one to reliably hit it.
+        final int rounds = SystemProperties.getInt(
+                "persist.openfde.auto_pointer_move_rounds", 8);
+        final long roundGap = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_move_round_gap_ms", 100L);
+        final long firstMoveAt = d1 + settleMs + firstMoveGap;
+        for (int i = 0; i < rounds; i++) {
+            mHandler.postDelayed(this::injectRelativeMouseMotion, firstMoveAt + i * roundGap);
+        }
+        mHandler.postDelayed(() -> mAutoPointerInFlight = false,
+                firstMoveAt + rounds * roundGap + 500L + 1000L);
+    }
+
+    private void startFocusCycleActivity() {
+        final Intent intent = new Intent();
+        intent.setClassName("com.android.systemui",
+                "com.android.systemui.autopointer.AutoPointerFocusActivity");
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_NO_ANIMATION);
+        final long token = Binder.clearCallingIdentity();
+        try {
+            mContext.startActivityAsUser(intent, UserHandle.CURRENT);
+            Slog.i("fde_mouse_probe", "auto-pointer: started focus-cycle activity");
+        } catch (Exception e) {
+            Slog.w("fde_mouse_probe", "auto-pointer: failed to start focus-cycle activity", e);
+        } finally {
+            Binder.restoreCallingIdentity(token);
+        }
+    }
+
+    private void injectRelativeMouseMotion() {
+        // Inject through the wayland pointer pipe (EventHub layer), so the input reader
+        // produces a mouse event indistinguishable from host X11/wayland pointer motion:
+        // real device id, real source, real coordinate pipeline.
+        mNative.injectPointerMotion(8 /*steps*/, 3 /*dx*/, 2 /*dy*/);
+        Slog.i("fde_mouse_probe", "auto-pointer: injected pointer motion via EventHub"
+                + " (steps=8 dx=3 dy=2)");
     }
 
     public void setInputDispatchMode(boolean enabled, boolean frozen) {

@@ -107,6 +107,12 @@ interface NativeInputManagerService {
     int injectInputEvent(InputEvent event, boolean injectIntoUid, int uid, int syncMode,
             int timeoutMillis, int policyFlags, int callerPid, int callerUid);
 
+    /**
+     * FDE extension: inject relative mouse motion into the wayland pointer pipe so the
+     * input reader produces a real mouse event, exactly like host X11/wayland motion.
+     */
+    void injectPointerMotion(int steps, int dx, int dy);
+
     VerifiedInputEvent verifyInputEvent(InputEvent event);
 
     void toggleCapsLock(int deviceId);
@@ -444,6 +450,9 @@ interface NativeInputManagerService {
         @Override
         public native int injectInputEvent(InputEvent event, boolean injectIntoUid, int uid,
                 int syncMode, int timeoutMillis, int policyFlags, int callerPid, int callerUid);
+
+        @Override
+        public native void injectPointerMotion(int steps, int dx, int dy);
 
         @Override
         public native VerifiedInputEvent verifyInputEvent(InputEvent event);
