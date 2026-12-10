@@ -352,6 +352,22 @@ public final class ViewRootImpl implements ViewParent,
      */
     private int mDesktopCaptionInsetTop;
 
+    /**
+     * Effective status bar height portion ({@code min(realStatusBarHeight, desktopCaptionTop)})
+     * simulated inside the desktop caption bar when the split-caption model is active, or 0.
+     */
+    private int mDesktopStatusBarInsetTop;
+
+    /**
+     * Whether the top {@code statusBars} inset reported on {@code mLastWindowInsets} was
+     * synthesized by the desktop split-caption model (rather than coming from a real system status
+     * bar), so {@link DecorView} knows not to draw a status bar background scrim over it.
+     */
+    private boolean mDesktopSyntheticStatusBarInset;
+
+    /** Last logged {@code [VRI]} summary for deduplicating {@code DesktopInsets} debug output. */
+    private String mLastDesktopVriLog;
+
     private static final boolean DBG = false;
     private static final boolean LOCAL_LOGV = false;
     /** @noinspection PointlessBooleanExpression*/
@@ -3780,6 +3796,22 @@ public final class ViewRootImpl implements ViewParent,
         return mDesktopCaptionInsetTop;
     }
 
+    /**
+     * Returns the status-bar height portion simulated inside the desktop caption bar under the
+     * split-caption model, or 0 when split mode is inactive or this window has no caption bar.
+     */
+    public int getDesktopStatusBarInsetTop() {
+        return mDesktopStatusBarInsetTop;
+    }
+
+    /**
+     * Returns whether the window's top {@code statusBars} inset was synthesized from the desktop
+     * caption bar (no real system status bar overlaps the window).
+     */
+    public boolean isDesktopSyntheticStatusBarInset() {
+        return mDesktopSyntheticStatusBarInset;
+    }
+
     /* package */ WindowInsets getWindowInsets(boolean forceConstruct) {
         if (mLastWindowInsets != null && !forceConstruct) {
             return mLastWindowInsets;
@@ -3800,35 +3832,121 @@ public final class ViewRootImpl implements ViewParent,
                 }
             }
 
-            // Desktop window decoration caption: the framework applies the caption height as
-            // padding of the window content (see DecorView#updateColorViews). Reporting the same
-            // inset to the app makes apps that handle insets themselves - including through
-            // getInsetsIgnoringVisibility() - reserve the space twice, so keep it for the
-            // decoration only and hand the app an empty caption inset.
+            // Desktop window decoration caption: the framework applies the caption height (or its
+            // top remainder in split mode) as padding of the window content (see
+            // DecorView#updateColorViews). Hide the captionBar inset from app code so apps cannot
+            // double-pad, and in split mode synthesize a statusBars inset for the bottom portion
+            // of the caption bar so immersive phone-model apps align naturally with the caption.
             final int desktopCaptionTop =
                     insets.getInsetsIgnoringVisibility(WindowInsets.Type.captionBar()).top;
             final boolean frameworkConsumesCaption =
                     (insets.getForceConsumingTypes() & WindowInsets.Type.captionBar()) != 0
                             || insets.isForceConsumingOpaqueCaptionBar();
             mDesktopCaptionInsetTop = frameworkConsumesCaption ? desktopCaptionTop : 0;
-            if (frameworkConsumesCaption && desktopCaptionTop > 0
-                    && DesktopModeCompatUtils.isCaptionInsetFrameworkOnly()) {
-                if (Log.isLoggable(TAG_CAPTION_HIDE, Log.DEBUG)) {
-                    Log.d(TAG_CAPTION_HIDE, mTag + " hiding caption inset (" + desktopCaptionTop
-                            + "px) from the app");
+            mDesktopStatusBarInsetTop = 0;
+            mDesktopSyntheticStatusBarInset = false;
+
+            if (frameworkConsumesCaption && desktopCaptionTop > 0) {
+                final boolean hideCaption = DesktopModeCompatUtils.isCaptionInsetFrameworkOnly();
+                final boolean splitEnabled = DesktopModeCompatUtils.isCaptionInsetSplitEnabled();
+
+                final Insets rawSb = insets.getInsets(WindowInsets.Type.statusBars());
+                final Insets rawSbMax =
+                        insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars());
+
+                int realSbHeight = 0;
+                int effectiveSbTop = 0;
+                boolean hideStatusBar = false;
+                boolean injectStatusBar = false;
+
+                if (splitEnabled) {
+                    realSbHeight = DesktopModeCompatUtils.getRealStatusBarHeight(
+                            mContext != null ? mContext.getResources() : null);
+                    effectiveSbTop = Math.min(realSbHeight, desktopCaptionTop);
+                    final int sysUiVis = mWindowAttributes.systemUiVisibility
+                            | mWindowAttributes.subtreeSystemUiVisibility;
+                    final int requestedVisible = mInsetsController.getRequestedVisibleTypes();
+                    hideStatusBar = (sysUiVis & View.SYSTEM_UI_FLAG_FULLSCREEN) != 0
+                            || (mWindowAttributes.flags
+                                    & WindowManager.LayoutParams.FLAG_FULLSCREEN) != 0
+                            || (requestedVisible & WindowInsets.Type.statusBars()) == 0;
+                    if (effectiveSbTop > 0) {
+                        mDesktopStatusBarInsetTop = effectiveSbTop;
+                        if (rawSbMax.top < effectiveSbTop
+                                || (!hideStatusBar && rawSb.top < effectiveSbTop)) {
+                            injectStatusBar = true;
+                            mDesktopSyntheticStatusBarInset = (rawSb.top == 0 && rawSbMax.top == 0);
+                        }
+                    }
                 }
-                insets = new WindowInsets.Builder(insets)
-                        .setInsets(WindowInsets.Type.captionBar(), Insets.NONE)
-                        .setInsetsIgnoringVisibility(WindowInsets.Type.captionBar(), Insets.NONE)
-                        .build();
+
+                if (hideCaption || injectStatusBar) {
+                    final WindowInsets.Builder builder = new WindowInsets.Builder(insets);
+                    if (hideCaption) {
+                        if (Log.isLoggable(TAG_CAPTION_HIDE, Log.DEBUG)) {
+                            Log.d(TAG_CAPTION_HIDE, mTag + " hiding caption inset ("
+                                    + desktopCaptionTop + "px) from the app");
+                        }
+                        builder.setInsets(WindowInsets.Type.captionBar(), Insets.NONE)
+                                .setInsetsIgnoringVisibility(
+                                        WindowInsets.Type.captionBar(), Insets.NONE);
+                    }
+                    if (injectStatusBar) {
+                        final Insets outSb = hideStatusBar
+                                ? rawSb
+                                : Insets.of(rawSb.left, Math.max(rawSb.top, effectiveSbTop),
+                                        rawSb.right, rawSb.bottom);
+                        final Insets outSbMax = Insets.of(
+                                rawSbMax.left, Math.max(rawSbMax.top, effectiveSbTop),
+                                rawSbMax.right, rawSbMax.bottom);
+                        builder.setInsets(WindowInsets.Type.statusBars(), outSb)
+                                .setInsetsIgnoringVisibility(
+                                        WindowInsets.Type.statusBars(), outSbMax)
+                                .setVisible(WindowInsets.Type.statusBars(), !hideStatusBar);
+                    }
+                    insets = builder.build();
+                }
+
+                if (DesktopModeCompatUtils.isDesktopInsetsLogEnabled()) {
+                    final String logLine = "[VRI] win=" + mWindowAttributes.getTitle()
+                            + " proc=" + ActivityThread.currentProcessName()
+                            + " mode=" + config.windowConfiguration.getWindowingMode()
+                            + " bounds=" + config.windowConfiguration.getBounds().toShortString()
+                            + " rawCap=" + desktopCaptionTop
+                            + " rawSb=" + rawSb.top + "/" + rawSbMax.top
+                            + " forceCap=" + frameworkConsumesCaption
+                            + " split=" + splitEnabled
+                            + " realSb=" + realSbHeight
+                            + " effSb=" + effectiveSbTop
+                            + " hideSb=" + hideStatusBar
+                            + " synthSb=" + mDesktopSyntheticStatusBarInset
+                            + " -> outCap=" + insets.getInsets(WindowInsets.Type.captionBar()).top
+                            + "/" + insets.getInsetsIgnoringVisibility(
+                                    WindowInsets.Type.captionBar()).top
+                            + " outSb=" + insets.getInsets(WindowInsets.Type.statusBars()).top
+                            + "/" + insets.getInsetsIgnoringVisibility(
+                                    WindowInsets.Type.statusBars()).top;
+                    if (!logLine.equals(mLastDesktopVriLog)) {
+                        mLastDesktopVriLog = logLine;
+                        Slog.d(DesktopModeCompatUtils.TAG_DESKTOP_INSETS, logLine);
+                    }
+                }
             }
 
             mAttachInfo.mContentInsets.set(insets.getSystemWindowInsets().toRect());
             mAttachInfo.mStableInsets.set(insets.getStableInsets().toRect());
+            // Keep mVisibleInsets consistent with the captionBar hidden from mContentInsets;
+            // otherwise an adjustPan window sees mVisibleInsets.top (captionBar) >
+            // mContentInsets.top (statusBars or 0) and falsely pans the entire DecorView downward
+            // even when no IME is open.
+            @InsetsType final int visibleIgnoringTypes =
+                    (mDesktopCaptionInsetTop > 0
+                            && DesktopModeCompatUtils.isCaptionInsetFrameworkOnly())
+                            ? WindowInsets.Type.captionBar() : 0;
             mAttachInfo.mVisibleInsets.set(mInsetsController.calculateVisibleInsets(
                     mInsetsController.getState(), mWindowAttributes.type,
                     config.windowConfiguration.getActivityType(), mWindowAttributes.softInputMode,
-                    mWindowAttributes.flags, 0 /* ignoringTypes */).toRect());
+                    mWindowAttributes.flags, visibleIgnoringTypes).toRect());
         }
         mLastWindowInsets = insets;
         return mLastWindowInsets;
@@ -3878,7 +3996,11 @@ public final class ViewRootImpl implements ViewParent,
 
             // Don't let the hiding types change mScrollY if it is already 0.
             // This is to prevent the redundant scrolling animation.
-            @InsetsType final int ignoringTypes = mScrollY == 0 ? hidingTypes : 0;
+            @InsetsType int ignoringTypes = mScrollY == 0 ? hidingTypes : 0;
+            if (mDesktopCaptionInsetTop > 0
+                    && DesktopModeCompatUtils.isCaptionInsetFrameworkOnly()) {
+                ignoringTypes |= WindowInsets.Type.captionBar();
+            }
             mAttachInfo.mVisibleInsets.set(
                     mInsetsController.calculateVisibleInsets(state, mWindowAttributes.type,
                             getConfiguration().windowConfiguration.getActivityType(),

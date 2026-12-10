@@ -50,6 +50,7 @@ import android.annotation.FlaggedApi;
 import android.annotation.NonNull;
 import android.annotation.Nullable;
 import android.annotation.TestApi;
+import android.app.ActivityThread;
 import android.app.WindowConfiguration;
 import android.app.jank.AppJankStats;
 import android.app.jank.JankTracker;
@@ -73,6 +74,7 @@ import android.graphics.drawable.LayerDrawable;
 import android.os.Handler;
 import android.os.HandlerExecutor;
 import android.os.Looper;
+import android.text.TextUtils;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.util.Pair;
@@ -109,7 +111,9 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.AnimationUtils;
 import android.view.animation.Interpolator;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.PopupWindow;
+import android.widget.TextView;
 
 import com.android.internal.R;
 import com.android.internal.graphics.drawable.BackgroundBlurDrawable;
@@ -244,6 +248,28 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
      * system bar color handling and the consumption of the window decoration caption bar inset.
      */
     private boolean mOnApplyWindowInsetsDispatched;
+    /** Tracks whether {@link #updateColorViews} is running from the listener-bypass fallback. */
+    private boolean mListenerBypassedThisDispatch;
+    /** Last top margin applied by {@link #updateColorViews} for {@code DesktopInsets} logging. */
+    private int mLastAppliedCaptionTopMargin;
+    /** Deduplication caches for {@code DesktopInsets} debug logs on this DecorView. */
+    private String mLastDesktopDecorLog;
+    private String mLastDesktopLayoutLog;
+    /** Delay before confirming a stationary header intrusion into the desktop caption band. */
+    private static final long PHASE2_CONFIRM_DELAY_MS = 120L;
+    /** Whether the last {@link #updateColorViews} was eligible for split-caption mode. */
+    private boolean mLastBaseSplitEligible;
+    /** Phase 2: promoted to full caption height after detecting header content under the caption. */
+    private boolean mPhase2ForceFullCaption;
+    /** Split-mode geometry snapshot; resets Phase 2 promotion if caption/split geometry changes. */
+    private int mPhase2LastCaptionTop;
+    private int mPhase2LastSyntheticSbTop;
+    /** Pending stability check for Phase 2 promote/demote transitions. */
+    private boolean mPhase2CheckPending;
+    private boolean mPhase2PendingPromote;
+    private int mPhase2CandidateY = -1;
+    private String mPhase2CandidateDesc;
+    private final Runnable mPhase2ConfirmRunnable = this::confirmPhase2Transition;
     private boolean mLastHasTopStableInset = false;
     private boolean mLastHasBottomStableInset = false;
     private boolean mLastHasRightStableInset = false;
@@ -816,6 +842,12 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
         if (changed && mDrawLegacyNavigationBarBackground) {
             getViewRootImpl().requestInvalidateRootRenderNode();
         }
+        if (mLastBaseSplitEligible && DesktopModeCompatUtils.isCaptionInsetAutoPushEnabled()) {
+            evaluatePhase2State();
+        }
+        if (DesktopModeCompatUtils.isDesktopInsetsLogEnabled()) {
+            logDesktopLayoutSnapshot();
+        }
     }
 
     @Override
@@ -996,7 +1028,12 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
                 Slog.d(TAG_INSETS, "caption inset dispatch bypassed by an app listener, applying it"
                         + " through updateColorViews");
             }
-            updateColorViews(insets, false);
+            mListenerBypassedThisDispatch = true;
+            try {
+                updateColorViews(insets, false);
+            } finally {
+                mListenerBypassedThisDispatch = false;
+            }
         }
         return result;
     }
@@ -1163,9 +1200,13 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
             int statusBarSideInset = statusBarNeedsRightInset ? mLastRightInset
                     : statusBarNeedsLeftInset ? mLastLeftInset : 0;
             int statusBarColor = calculateStatusBarColor(appearance);
+            // Do not draw a statusBarBackground scrim when the top statusBars inset was synthesized
+            // from the desktop caption bar (the caption bar itself already covers the top area).
+            final boolean isSyntheticDesktopSb = viewRoot != null && getParent() == viewRoot
+                    && viewRoot.isDesktopSyntheticStatusBarInset();
             updateColorViewInt(mStatusColorViewState, statusBarColor, 0,
-                    mLastTopInset, false /* matchVertical */, statusBarNeedsLeftInset,
-                    statusBarSideInset, animate && !disallowAnimate,
+                    isSyntheticDesktopSb ? 0 : mLastTopInset, false /* matchVertical */,
+                    statusBarNeedsLeftInset, statusBarSideInset, animate && !disallowAnimate,
                     mForceWindowDrawsBarBackgrounds, requestedVisibleTypes);
         }
 
@@ -1237,23 +1278,74 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
             consumingTypes |= WindowInsets.Type.captionBar();
         }
 
+        // Only the outer DecorView of the window consumes the desktop caption height from
+        // ViewRootImpl. A DecorView nested inside the app's own hierarchy (e.g. TabHost) receives
+        // insets that the outer decor already consumed and must not reserve the caption twice.
+        final boolean isOuterDecor = (viewRoot != null && getParent() == viewRoot);
+        final int desktopCaptionTop = isOuterDecor ? viewRoot.getDesktopCaptionInsetTop() : 0;
+        final int syntheticSbTop = isOuterDecor ? viewRoot.getDesktopStatusBarInsetTop() : 0;
+        final boolean splitEnabled = DesktopModeCompatUtils.isCaptionInsetSplitEnabled();
+        final boolean layoutBehindStatusBar = !decorFitsSystemWindows
+                || (sysUiVisibility & SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN) != 0
+                || (attrs.flags & FLAG_TRANSLUCENT_STATUS) != 0;
+        final boolean baseSplitCaption = consumingCaption
+                && splitEnabled
+                && desktopCaptionTop > 0
+                && syntheticSbTop > 0
+                && layoutBehindStatusBar
+                && !hideStatusBar;
+        if (!baseSplitCaption
+                || desktopCaptionTop != mPhase2LastCaptionTop
+                || syntheticSbTop != mPhase2LastSyntheticSbTop
+                || !DesktopModeCompatUtils.isCaptionInsetAutoPushEnabled()) {
+            mPhase2ForceFullCaption = false;
+            cancelPhase2Check();
+        }
+        mPhase2LastCaptionTop = desktopCaptionTop;
+        mPhase2LastSyntheticSbTop = syntheticSbTop;
+        final boolean splitCaption = baseSplitCaption && !mPhase2ForceFullCaption;
+        if (isOuterDecor) {
+            mLastBaseSplitEligible = baseSplitCaption;
+        }
+
+        final String desktopReason;
+        if (!consumingCaption || desktopCaptionTop <= 0) {
+            desktopReason = "no_caption";
+        } else if (!splitEnabled) {
+            desktopReason = "legacy_full";
+        } else if (hideStatusBar) {
+            desktopReason = "full_hide_status";
+        } else if (!layoutBehindStatusBar) {
+            desktopReason = "full_non_immersive";
+        } else if (syntheticSbTop <= 0) {
+            desktopReason = "full_no_sb";
+        } else if (mPhase2ForceFullCaption) {
+            desktopReason = "full_phase2_auto_push";
+        } else {
+            desktopReason = "split_immersive";
+        }
+
         Insets consumedInsets;
-        if (consumingCaption && DesktopModeCompatUtils.isCaptionInsetFrameworkOnly()) {
+        if (splitCaption) {
+            // Split-caption Phase 1: consume only the top remainder (captionTop - statusBarHeight)
+            // here and let the app handle the bottom statusBarHeight via real status_bar_height
+            // resources or the synthesized WindowInsets.Type.statusBars().
+            consumedInsets = mLastInsets != null
+                    ? mLastInsets.getInsets(consumingTypes & ~WindowInsets.Type.captionBar())
+                    : Insets.NONE;
+            final int remainderTop = Math.max(0, desktopCaptionTop - syntheticSbTop);
+            if (remainderTop > 0) {
+                consumedInsets = Insets.max(consumedInsets, Insets.of(0, remainderTop, 0, 0));
+            }
+        } else if (consumingCaption && DesktopModeCompatUtils.isCaptionInsetFrameworkOnly()) {
             // The caption inset is reported to the framework only (see
             // ViewRootImpl#getWindowInsets), so it cannot be read back from the insets the app sees.
             // The view root keeps its height for the window decoration itself.
             consumedInsets = mLastInsets != null
                     ? mLastInsets.getInsets(consumingTypes & ~WindowInsets.Type.captionBar())
                     : Insets.NONE;
-            // Only the decor view of the window takes the caption height from the view root. A
-            // DecorView that the app nested in its own hierarchy (e.g. inside a TabHost) receives
-            // insets that the outer decor already consumed, so it must not reserve the caption
-            // height a second time.
-            if (viewRoot != null && getParent() == viewRoot) {
-                final int captionTop = viewRoot.getDesktopCaptionInsetTop();
-                if (captionTop > 0) {
-                    consumedInsets = Insets.max(consumedInsets, Insets.of(0, captionTop, 0, 0));
-                }
+            if (desktopCaptionTop > 0) {
+                consumedInsets = Insets.max(consumedInsets, Insets.of(0, desktopCaptionTop, 0, 0));
             }
         } else {
             consumedInsets = mLastInsets != null
@@ -1271,11 +1363,13 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
                     + " appearance=0x" + Integer.toHexString(appearance)
                     + " consuming=[" + insetsTypesToString(consumingTypes) + "]"
                     + " consumed=" + consumedInsets
+                    + " reason=" + desktopReason
                     + " dispatch=" + (insets != null)
                     + " captionInset=" + (mLastInsets == null ? "null"
                             : mLastInsets.getInsets(WindowInsets.Type.captionBar())));
         }
 
+        View insetTarget = null;
         if (mContentRoot != null) {
             // Some apps (e.g. those using a swipe-back wrapper) re-parent the content root into a
             // container of their own. Such containers frequently lay their children out without
@@ -1283,15 +1377,74 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
             // and let the content slide under the system bars / the window decoration caption bar.
             // In that case the consumed insets are applied to the outermost view hosting the
             // content root instead.
-            final View insetTarget = DesktopModeCompatUtils.isCaptionInsetTargetEnabled()
+            insetTarget = DesktopModeCompatUtils.isCaptionInsetTargetEnabled()
                     ? findInsetTargetView() : mContentRoot;
             applyConsumedInsets(insetTarget, consumedInsets, insets);
             if (insetTarget != null && insetTarget != mContentRoot) {
                 // The content root is now laid out by its new parent; don't apply the margins twice.
                 applyConsumedInsets(mContentRoot, Insets.NONE, insets);
             }
+            mLastAppliedCaptionTopMargin = consumedInsets.top;
             if (insets != null && !Insets.NONE.equals(consumedInsets)) {
                 insets = insets.inset(consumedInsets);
+                if (splitCaption && syntheticSbTop > 0) {
+                    // Consuming the top remainder shifts the content root down to y = remainderTop,
+                    // leaving syntheticSbTop of the caption bar overlapping the top of the content
+                    // root. Restore statusBars to syntheticSbTop so child views consuming
+                    // WindowInsets.Type.statusBars() align with the caption bar bottom rather than
+                    // being under-padded by remainderTop.
+                    final Insets curSb = insets.getInsets(WindowInsets.Type.statusBars());
+                    final Insets curSbMax = insets.getInsetsIgnoringVisibility(
+                            WindowInsets.Type.statusBars());
+                    if (curSb.top < syntheticSbTop || curSbMax.top < syntheticSbTop) {
+                        insets = new WindowInsets.Builder(insets)
+                                .setInsets(WindowInsets.Type.statusBars(),
+                                        Insets.of(curSb.left, Math.max(curSb.top, syntheticSbTop),
+                                                curSb.right, curSb.bottom))
+                                .setInsetsIgnoringVisibility(WindowInsets.Type.statusBars(),
+                                        Insets.of(curSbMax.left,
+                                                Math.max(curSbMax.top, syntheticSbTop),
+                                                curSbMax.right, curSbMax.bottom))
+                                .setVisible(WindowInsets.Type.statusBars(), true)
+                                .build();
+                    }
+                }
+            }
+        }
+
+        if (isOuterDecor && (desktopCaptionTop > 0 || consumingCaption)
+                && DesktopModeCompatUtils.isDesktopInsetsLogEnabled()) {
+            final String targetName = insetTarget != null
+                    ? insetTarget.getClass().getSimpleName() : "null";
+            final int childSb = insets != null
+                    ? insets.getInsets(WindowInsets.Type.statusBars()).top : -1;
+            final int childSbMax = insets != null
+                    ? insets.getInsetsIgnoringVisibility(WindowInsets.Type.statusBars()).top : -1;
+            final int childCap = insets != null
+                    ? insets.getInsets(WindowInsets.Type.captionBar()).top : -1;
+            final String decorLog = "[DECOR] win=" + attrs.getTitle()
+                    + " proc=" + ActivityThread.currentProcessName()
+                    + " reason=" + desktopReason
+                    + " decorFits=" + decorFitsSystemWindows
+                    + " e2e=" + mWindow.mEdgeToEdgeEnforced
+                    + " layoutFull=" + ((sysUiVisibility & SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN) != 0)
+                    + " transSb=" + ((attrs.flags & FLAG_TRANSLUCENT_STATUS) != 0)
+                    + " full=" + fullscreen
+                    + " hideSb=" + hideStatusBar
+                    + " hideCap=" + hideCaptionBar
+                    + " opaqueCap=" + isOpaqueCaptionBar
+                    + " capTop=" + desktopCaptionTop
+                    + " synthSb=" + syntheticSbTop
+                    + " consumed=" + consumedInsets.top
+                    + " target=" + targetName
+                    + " reparent=" + (insetTarget != null && insetTarget != mContentRoot)
+                    + " bypass=" + mListenerBypassedThisDispatch
+                    + " dispatch=" + (insets != null)
+                    + " -> childSb=" + childSb + "/" + childSbMax
+                    + " childCap=" + childCap;
+            if (!decorLog.equals(mLastDesktopDecorLog)) {
+                mLastDesktopDecorLog = decorLog;
+                Slog.d(DesktopModeCompatUtils.TAG_DESKTOP_INSETS, decorLog);
             }
         }
 
@@ -1384,6 +1537,451 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
             sb.append("tappableElement ");
         }
         return sb.toString().trim();
+    }
+
+    /**
+     * Emits a compact, deduplicated post-layout snapshot under {@code DesktopInsets} showing
+     * where the content container and topmost visible text/clickable views landed relative to the
+     * desktop caption bar. Only runs when {@code log.tag.DesktopInsets DEBUG} is set.
+     */
+    private void logDesktopLayoutSnapshot() {
+        final ViewRootImpl viewRoot = getViewRootImpl();
+        if (viewRoot == null || getParent() != viewRoot) {
+            return;
+        }
+        final int capTop = viewRoot.getDesktopCaptionInsetTop();
+        if (capTop <= 0 || mContentRoot == null || mWindow == null) {
+            return;
+        }
+        final View insetTarget = DesktopModeCompatUtils.isCaptionInsetTargetEnabled()
+                ? findInsetTargetView() : mContentRoot;
+        final View contentView = findViewById(Window.ID_ANDROID_CONTENT);
+        final View scanRoot = contentView != null ? contentView : mContentRoot;
+
+        final int targetTop = insetTarget != null ? insetTarget.getTop() : -1;
+        final int targetPadTop = insetTarget != null ? insetTarget.getPaddingTop() : -1;
+        final int contentY = computeYInDecor(contentView);
+        final int contentPadTop = contentView != null ? contentView.getPaddingTop() : -1;
+        String child0Info = "none";
+        if (contentView instanceof ViewGroup && ((ViewGroup) contentView).getChildCount() > 0) {
+            final View c0 = ((ViewGroup) contentView).getChildAt(0);
+            child0Info = c0.getClass().getSimpleName()
+                    + "(y=" + (contentY + c0.getTop())
+                    + ",padT=" + c0.getPaddingTop() + ")";
+        }
+
+        // Bounded DFS to find the topmost visible text/clickable views and any views overlapping
+        // the caption band [mLastAppliedCaptionTopMargin, capTop).
+        final int[] stats = new int[] {
+                Integer.MAX_VALUE, // [0] minTextY
+                Integer.MAX_VALUE, // [1] minClickY
+                0,                 // [2] visited count
+                0                  // [3] topBand entry count
+        };
+        final StringBuilder topBand = new StringBuilder();
+        final int scanRootY = computeYInDecor(scanRoot);
+        scanTopBandViews(scanRoot, scanRootY, 0, capTop, stats, topBand);
+
+        final String minTextStr = stats[0] == Integer.MAX_VALUE ? "none" : String.valueOf(stats[0]);
+        final String minClickStr =
+                stats[1] == Integer.MAX_VALUE ? "none" : String.valueOf(stats[1]);
+        final String layoutLog = "[LAYOUT] win=" + mWindow.getAttributes().getTitle()
+                + " proc=" + ActivityThread.currentProcessName()
+                + " decorH=" + getHeight()
+                + " capTop=" + capTop
+                + " synthSb=" + viewRoot.getDesktopStatusBarInsetTop()
+                + " appliedMTop=" + mLastAppliedCaptionTopMargin
+                + " target=" + (insetTarget != null ? insetTarget.getClass().getSimpleName() : "null")
+                + "(top=" + targetTop + ",padT=" + targetPadTop + ")"
+                + " content=(y=" + contentY + ",padT=" + contentPadTop + ")"
+                + " c0=" + child0Info
+                + " minTextY=" + minTextStr
+                + " minClickY=" + minClickStr
+                + " topBand=[" + topBand + "]";
+        if (!layoutLog.equals(mLastDesktopLayoutLog)) {
+            mLastDesktopLayoutLog = layoutLog;
+            Slog.d(DesktopModeCompatUtils.TAG_DESKTOP_INSETS, layoutLog);
+        }
+    }
+
+    private int computeYInDecor(@Nullable View view) {
+        if (view == null) {
+            return -1;
+        }
+        int y = 0;
+        View cur = view;
+        int guard = 0;
+        while (cur != null && cur != this && guard++ < 32) {
+            y += cur.getTop();
+            final ViewParent parent = cur.getParent();
+            if (!(parent instanceof View)) {
+                break;
+            }
+            cur = (View) parent;
+            y -= cur.getScrollY();
+        }
+        return y;
+    }
+
+    private void scanTopBandViews(@NonNull View view, int yInDecor, int depth, int capTop,
+            int[] stats, StringBuilder topBand) {
+        if (stats[2] >= 200 || depth > 20 || view.getVisibility() != VISIBLE) {
+            return;
+        }
+        final int w = view.getWidth();
+        final int h = view.getHeight();
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        stats[2]++;
+        final int bottomInDecor = yInDecor + h;
+        final boolean hasText = (view instanceof TextView)
+                && !TextUtils.isEmpty(((TextView) view).getText());
+        final boolean isHeaderClickable = view.isClickable() && h < Math.max(capTop * 4, 240);
+
+        if (bottomInDecor > mLastAppliedCaptionTopMargin) {
+            if (hasText && yInDecor < stats[0]) {
+                stats[0] = yInDecor;
+            }
+            if (isHeaderClickable && yInDecor < stats[1]) {
+                stats[1] = yInDecor;
+            }
+            if (yInDecor < capTop && stats[3] < 5) {
+                final boolean isImg = view instanceof ImageView;
+                final boolean isLeaf = !(view instanceof ViewGroup)
+                        || ((ViewGroup) view).getChildCount() == 0;
+                if (hasText || isHeaderClickable || isImg || (isLeaf && view.getBackground() != null)) {
+                    if (stats[3] > 0) {
+                        topBand.append(',');
+                    }
+                    topBand.append(view.getClass().getSimpleName())
+                            .append('(').append(yInDecor).append("..").append(bottomInDecor);
+                    if (hasText) topBand.append(",txt");
+                    if (isImg) topBand.append(",img");
+                    if (isHeaderClickable) topBand.append(",clk");
+                    if (view.getBackground() != null) topBand.append(",bg");
+                    topBand.append(')');
+                    stats[3]++;
+                }
+            }
+        }
+
+        if (view instanceof ViewGroup) {
+            final ViewGroup vg = (ViewGroup) view;
+            final int scrollY = vg.getScrollY();
+            final int count = vg.getChildCount();
+            for (int i = 0; i < count && stats[2] < 200; i++) {
+                final View child = vg.getChildAt(i);
+                final int childY = yInDecor + child.getTop() - scrollY;
+                // Prune subtrees that start well below the header area when we only need top info.
+                if (childY > capTop + 300) {
+                    continue;
+                }
+                scanTopBandViews(child, childY, depth + 1, capTop, stats, topBand);
+            }
+        }
+    }
+
+    private void cancelPhase2Check() {
+        if (mPhase2CheckPending) {
+            removeCallbacks(mPhase2ConfirmRunnable);
+            mPhase2CheckPending = false;
+            mPhase2PendingPromote = false;
+            mPhase2CandidateY = -1;
+            mPhase2CandidateDesc = null;
+        }
+    }
+
+    /**
+     * Phase 2 post-layout state check for split-eligible windows:
+     * <ul>
+     *   <li>When currently in split mode ({@code !mPhase2ForceFullCaption}), detects stationary
+     *       leaf header content intruding deeply into the caption band and promotes to full
+     *       caption height.</li>
+     *   <li>When currently promoted ({@code mPhase2ForceFullCaption}), detects a tab/page switch
+     *       within the same Activity where the new page already reserves its own status-bar space
+     *       ({@code lowestY >= capTop + synthSb - margin}) and demotes back to split mode. The
+     *       hysteresis gap between promote ({@code <= capTop - synthSb/2} in split, i.e.
+     *       {@code <= capTop + synthSb/2} in full) and demote ({@code >= capTop + synthSb -
+     *       synthSb/6} in full) prevents oscillation.</li>
+     * </ul>
+     */
+    private void evaluatePhase2State() {
+        final ViewRootImpl viewRoot = getViewRootImpl();
+        if (viewRoot == null || getParent() != viewRoot || mContentRoot == null || mWindow == null) {
+            return;
+        }
+        final int capTop = viewRoot.getDesktopCaptionInsetTop();
+        final int synthSb = viewRoot.getDesktopStatusBarInsetTop();
+        if (capTop <= 0 || synthSb <= 0) {
+            return;
+        }
+
+        final boolean wantPromote = !mPhase2ForceFullCaption;
+        final int minY;
+        final int scanMaxY;
+        final boolean conditionMet;
+        final int[] foundY = new int[] { Integer.MAX_VALUE };
+        final String[] foundDesc = new String[1];
+
+        if (wantPromote) {
+            minY = Math.max(0, capTop - synthSb);
+            scanMaxY = capTop - Math.max(1, synthSb / 2);
+            conditionMet = findPhase2LowestHeaderContent(
+                    minY, capTop, capTop, scanMaxY, foundY, foundDesc);
+        } else {
+            minY = capTop;
+            final int demoteThresholdY = capTop + synthSb - Math.max(2, synthSb / 6);
+            final int coverBottom = capTop + Math.max(1, synthSb / 2);
+            scanMaxY = Math.max(capTop + synthSb * 6, 300);
+            final boolean hasContent = findPhase2LowestHeaderContent(
+                    minY, capTop, coverBottom, scanMaxY, foundY, foundDesc);
+            conditionMet = hasContent && foundY[0] >= demoteThresholdY;
+        }
+
+        if (conditionMet) {
+            if (!mPhase2CheckPending || mPhase2PendingPromote != wantPromote) {
+                cancelPhase2Check();
+                mPhase2PendingPromote = wantPromote;
+                mPhase2CandidateY = foundY[0];
+                mPhase2CandidateDesc = foundDesc[0];
+                mPhase2CheckPending = true;
+                postDelayed(mPhase2ConfirmRunnable, PHASE2_CONFIRM_DELAY_MS);
+            } else if (Math.abs(foundY[0] - mPhase2CandidateY) > 2) {
+                // View is moving (e.g. marquee/refresh animation): reset the stability timer so
+                // transient animations cannot trigger a false transition.
+                mPhase2CandidateY = foundY[0];
+                mPhase2CandidateDesc = foundDesc[0];
+                removeCallbacks(mPhase2ConfirmRunnable);
+                postDelayed(mPhase2ConfirmRunnable, PHASE2_CONFIRM_DELAY_MS);
+            }
+        } else if (mPhase2CheckPending && mPhase2PendingPromote == wantPromote) {
+            if (DesktopModeCompatUtils.isDesktopInsetsLogEnabled()) {
+                Slog.d(DesktopModeCompatUtils.TAG_DESKTOP_INSETS,
+                        "[PHASE2] win=" + mWindow.getAttributes().getTitle()
+                                + " proc=" + ActivityThread.currentProcessName()
+                                + " CANCEL " + (wantPromote ? "promote" : "demote")
+                                + " candidate=" + mPhase2CandidateDesc
+                                + " y=" + mPhase2CandidateY);
+            }
+            cancelPhase2Check();
+        }
+    }
+
+    private void confirmPhase2Transition() {
+        final boolean wantPromote = mPhase2PendingPromote;
+        mPhase2CheckPending = false;
+        if (!isAttachedToWindow() || !mLastBaseSplitEligible
+                || (wantPromote == mPhase2ForceFullCaption)
+                || !DesktopModeCompatUtils.isCaptionInsetAutoPushEnabled()
+                || mContentRoot == null || mWindow == null) {
+            return;
+        }
+        final ViewRootImpl viewRoot = getViewRootImpl();
+        if (viewRoot == null || getParent() != viewRoot) {
+            return;
+        }
+        final int capTop = viewRoot.getDesktopCaptionInsetTop();
+        final int synthSb = viewRoot.getDesktopStatusBarInsetTop();
+        if (capTop <= 0 || synthSb <= 0) {
+            return;
+        }
+
+        final int[] foundY = new int[] { Integer.MAX_VALUE };
+        final String[] foundDesc = new String[1];
+        final boolean confirmed;
+        if (wantPromote) {
+            final int remainderTop = Math.max(0, capTop - synthSb);
+            final int maxIntrusionY = capTop - Math.max(1, synthSb / 2);
+            confirmed = findPhase2LowestHeaderContent(
+                    remainderTop, capTop, capTop, maxIntrusionY, foundY, foundDesc)
+                    && Math.abs(foundY[0] - mPhase2CandidateY) <= 2;
+        } else {
+            final int demoteThresholdY = capTop + synthSb - Math.max(2, synthSb / 6);
+            final int coverBottom = capTop + Math.max(1, synthSb / 2);
+            final int scanMaxY = Math.max(capTop + synthSb * 6, 300);
+            confirmed = findPhase2LowestHeaderContent(
+                    capTop, capTop, coverBottom, scanMaxY, foundY, foundDesc)
+                    && foundY[0] >= demoteThresholdY
+                    && Math.abs(foundY[0] - mPhase2CandidateY) <= 2;
+        }
+
+        if (confirmed) {
+            mPhase2ForceFullCaption = wantPromote;
+            if (DesktopModeCompatUtils.isDesktopInsetsLogEnabled()) {
+                Slog.d(DesktopModeCompatUtils.TAG_DESKTOP_INSETS,
+                        "[PHASE2] win=" + mWindow.getAttributes().getTitle()
+                                + " proc=" + ActivityThread.currentProcessName()
+                                + (wantPromote ? " PROMOTE split->full" : " DEMOTE full->split")
+                                + " capTop=" + capTop
+                                + " synthSb=" + synthSb
+                                + " trigger=" + foundDesc[0]
+                                + " y=" + foundY[0]);
+            }
+            updateColorViews(null /* insets */, false /* animate */);
+        } else if (DesktopModeCompatUtils.isDesktopInsetsLogEnabled()) {
+            Slog.d(DesktopModeCompatUtils.TAG_DESKTOP_INSETS,
+                    "[PHASE2] win=" + mWindow.getAttributes().getTitle()
+                            + " proc=" + ActivityThread.currentProcessName()
+                            + " IGNORE unstable " + (wantPromote ? "promote" : "demote")
+                            + " candidate=" + mPhase2CandidateDesc
+                            + " prevY=" + mPhase2CandidateY
+                            + " nowY=" + (foundY[0] == Integer.MAX_VALUE ? "none" : foundY[0]));
+        }
+    }
+
+    private boolean findPhase2LowestHeaderContent(int minY, int capTop, int coverBottom,
+            int maxScanY, int[] outY, String[] outDesc) {
+        final View contentView = findViewById(Window.ID_ANDROID_CONTENT);
+        final View scanRoot = contentView != null ? contentView : mContentRoot;
+        if (scanRoot == null) {
+            return false;
+        }
+        final int scanRootY = computeYInDecor(scanRoot);
+        final int initialClipTop = Math.max(0, scanRootY);
+        final int decorWidth = getWidth();
+        final int[] visited = new int[] { 0 };
+        scanPhase2HeaderContent(scanRoot, 0, scanRootY, initialClipTop, decorWidth, 0,
+                minY, capTop, coverBottom, maxScanY, visited, outY, outDesc);
+        return outY[0] != Integer.MAX_VALUE;
+    }
+
+    /**
+     * Scans visible header content in top-to-bottom Z-order. Returns {@code true} if this view or
+     * any visible descendant opaquely covers the full-width top band
+     * {@code [0, decorWidth] x [minY, coverBottom]}, allowing callers to skip occluded lower-Z
+     * siblings (such as preloaded tabs or stacked fragments hidden behind the foreground page).
+     */
+    private boolean scanPhase2HeaderContent(@NonNull View view, int xInDecor, int yInDecor,
+            int clipTop, int decorWidth, int depth,
+            int minY, int capTop, int coverBottom, int maxScanY, int[] visited,
+            int[] outY, String[] outDesc) {
+        if (visited[0] >= 160 || depth > 18 || view.getVisibility() != VISIBLE
+                || view.getAlpha() < 0.1f) {
+            return false;
+        }
+        final int w = view.getWidth();
+        final int h = view.getHeight();
+        if (w <= 0 || h <= 0) {
+            return false;
+        }
+        if (decorWidth > 0 && (xInDecor + w <= 0 || xInDecor >= decorWidth)) {
+            // Skip off-screen pages in horizontal ViewPagers / HorizontalScrollViews.
+            return false;
+        }
+        if (Math.abs(view.getTranslationY()) > 1f) {
+            // Skip views currently translated by an animation (e.g. pull-to-refresh or marquee).
+            return false;
+        }
+        final int bottomInDecor = yInDecor + h;
+        if (bottomInDecor <= clipTop || bottomInDecor <= minY) {
+            return false;
+        }
+        visited[0]++;
+
+        boolean coversTopBand = isOpaqueTopBandCover(
+                view, xInDecor, yInDecor, w, bottomInDecor, clipTop, decorWidth, minY, coverBottom);
+
+        if (view instanceof TextView) {
+            final TextView tv = (TextView) view;
+            if (hasVisibleText(tv.getText()) && h < Math.max(capTop * 4, 200)) {
+                final int drawnTop = Math.max(clipTop, yInDecor + tv.getTotalPaddingTop());
+                if (drawnTop >= minY && drawnTop <= maxScanY && drawnTop < outY[0]) {
+                    outY[0] = drawnTop;
+                    outDesc[0] = view.getClass().getSimpleName()
+                            + "(" + drawnTop + ".." + bottomInDecor + ",txt)";
+                }
+            }
+        } else if (!(view instanceof ViewGroup) && (view instanceof ImageView)
+                && view.isClickable()
+                && w <= Math.max(capTop * 4, 160)
+                && h <= Math.max(capTop * 3, 120)) {
+            final int drawnTop = Math.max(clipTop, yInDecor + view.getPaddingTop());
+            if (drawnTop >= minY && drawnTop <= maxScanY && drawnTop < outY[0]) {
+                outY[0] = drawnTop;
+                outDesc[0] = view.getClass().getSimpleName()
+                        + "(" + drawnTop + ".." + bottomInDecor + ",img_clk)";
+            }
+        }
+
+        if (view instanceof ViewGroup) {
+            final ViewGroup vg = (ViewGroup) view;
+            // Never inspect inside a container that has been scrolled down (list items scrolling
+            // past the top header must not trigger promote/demote transitions).
+            if (vg.getScrollY() != 0 || vg.canScrollVertically(-1)) {
+                return coversTopBand;
+            }
+            int childClipTop = clipTop;
+            if (vg.getClipChildren()) {
+                childClipTop = Math.max(childClipTop, yInDecor);
+            }
+            if (vg.getClipToPadding()) {
+                childClipTop = Math.max(childClipTop, yInDecor + vg.getPaddingTop());
+            }
+            if (childClipTop > maxScanY) {
+                return coversTopBand;
+            }
+            final int scrollX = vg.getScrollX();
+            // Traverse children in reverse Z-order (topmost drawn child first) and stop once an
+            // upper sibling opaquely covers the entire top band.
+            for (int i = vg.getChildCount() - 1; i >= 0 && visited[0] < 160; i--) {
+                final View child = vg.getChildAt(i);
+                final int childY = yInDecor + child.getTop();
+                if (childY > maxScanY) {
+                    continue;
+                }
+                final int childX = xInDecor + child.getLeft() - scrollX;
+                if (scanPhase2HeaderContent(child, childX, childY, childClipTop, decorWidth,
+                        depth + 1, minY, capTop, coverBottom, maxScanY, visited, outY, outDesc)) {
+                    coversTopBand = true;
+                    break;
+                }
+            }
+        }
+        return coversTopBand;
+    }
+
+    private static boolean isOpaqueTopBandCover(@NonNull View view, int xInDecor, int yInDecor,
+            int w, int bottomInDecor, int clipTop, int decorWidth, int minY, int coverBottom) {
+        if (view.getAlpha() < 0.99f || decorWidth <= 0) {
+            return false;
+        }
+        if (xInDecor > 2 || (xInDecor + w) < (decorWidth - 2)) {
+            return false;
+        }
+        if (clipTop > minY + 2 || yInDecor > minY + 2 || bottomInDecor < coverBottom - 2) {
+            return false;
+        }
+        if (view.isOpaque()) {
+            return true;
+        }
+        final Drawable bg = view.getBackground();
+        if (bg != null && bg.getOpacity() == PixelFormat.OPAQUE) {
+            return true;
+        }
+        if (bg instanceof ColorDrawable && Color.alpha(((ColorDrawable) bg).getColor()) >= 250) {
+            return true;
+        }
+        if (view instanceof ImageView) {
+            final Drawable img = ((ImageView) view).getDrawable();
+            if (img != null && img.getOpacity() == PixelFormat.OPAQUE) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean hasVisibleText(@Nullable CharSequence text) {
+        if (text == null) {
+            return false;
+        }
+        final int len = text.length();
+        for (int i = 0; i < len; i++) {
+            if (!Character.isWhitespace(text.charAt(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -1860,6 +2458,7 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
 
     @Override
     protected void onDetachedFromWindow() {
+        cancelPhase2Check();
         super.onDetachedFromWindow();
 
         final Window.Callback cb = mWindow.getCallback();
