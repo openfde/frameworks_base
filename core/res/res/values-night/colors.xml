@@ -72,4 +72,20 @@
     <color name="system_secondary_fixed_dim">@color/system_secondary_fixed_dim_dark</color>
     <color name="system_tertiary_fixed">@color/system_tertiary_fixed_dark</color>
     <color name="system_tertiary_fixed_dim">@color/system_tertiary_fixed_dim_dark</color>
+
+    <!-- ResolverDialog: dark palette for the redesigned dialog chrome (the light values
+         are in values/colors.xml). The dialog follows the system day/night theme. -->
+    <color name="resolver_dialog_background">#FF34363A</color>
+    <color name="resolver_dialog_topbar_background">#FF3A3D42</color>
+    <color name="resolver_dialog_search_background">#FF2B2D31</color>
+    <color name="resolver_dialog_cancel_button_background">#FF4A4D52</color>
+    <color name="resolver_dialog_cancel_button_background_pressed">#FF575B61</color>
+    <color name="resolver_dialog_ok_button_background">#FF43A047</color>
+    <color name="resolver_dialog_ok_button_background_pressed">#FF388E3C</color>
+    <color name="resolver_dialog_highlight_row_background">#FF3D4A2F</color>
+    <color name="resolver_dialog_text_primary">#FFE8EAED</color>
+    <color name="resolver_dialog_text_secondary">#FF9AA0A6</color>
+    <color name="resolver_dialog_divider">#FF45484D</color>
+    <color name="resolver_dialog_window_stroke">#33FFFFFF</color>
+    <color name="resolver_dialog_drag_grip">#66FFFFFF</color>
 </resources>

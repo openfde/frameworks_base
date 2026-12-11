@@ -15,7 +15,7 @@
  * limitations under the License.
  *
  * Three short horizontal bars hinting that the dialog's top bar can be dragged to move the
- * floating resolver window.
+ * floating resolver window. The stroke color follows the system day/night theme.
 -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="40dp"
@@ -24,17 +24,17 @@
     android:viewportHeight="10">
     <path
         android:pathData="M14,2 h12"
-        android:strokeColor="#66FFFFFF"
+        android:strokeColor="@color/resolver_dialog_drag_grip"
         android:strokeWidth="1.5"
         android:strokeLineCap="round" />
     <path
         android:pathData="M14,5 h12"
-        android:strokeColor="#66FFFFFF"
+        android:strokeColor="@color/resolver_dialog_drag_grip"
         android:strokeWidth="1.5"
         android:strokeLineCap="round" />
     <path
         android:pathData="M14,8 h12"
-        android:strokeColor="#66FFFFFF"
+        android:strokeColor="@color/resolver_dialog_drag_grip"
         android:strokeWidth="1.5"
         android:strokeLineCap="round" />
 </vector>

@@ -31,4 +31,8 @@
     <bool name="resolver_landscape_phone">true</bool>
     <!-- Whether or not to include horizontal space around the dialog -->
     <bool name="autofill_dialog_horizontal_space_included">false</bool>
+    <!-- Whether the floating ResolverDialog uses light navigation bar icons. The
+         dialog follows the system day/night theme: dark icons in light mode (true),
+         light icons in dark mode (values-night). -->
+    <bool name="config_resolver_dialog_light_nav_bar">true</bool>
 </resources>
