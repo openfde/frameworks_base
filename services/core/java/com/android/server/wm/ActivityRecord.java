@@ -2152,6 +2152,10 @@ final class ActivityRecord extends WindowToken {
         }
     }
 
+    public String getPackageName(){
+        return packageName;
+    }
+
     /**
      * Generate the task affinity with uid and activity launch mode. For b/35954083, Limit task
      * affinity to uid to avoid issues associated with sharing affinity across uids.

@@ -292,6 +292,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.function.Consumer;
 import java.util.function.Predicate;
+import android.os.SystemProperties;
+import com.android.internal.util.CompatibleConfig;
+import android.text.TextUtils;
 
 /**
  * Utility class for keeping track of the WindowStates and other pertinent contents of a
@@ -4531,6 +4534,13 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
         if (mFocusedApp == newFocus) {
             return false;
         }
+
+        if(newFocus != null){
+            final String packageName = newFocus.getPackageName();
+            final Handler handler = mWmService.mH;
+            handler.post(()->  ConfigCompatibilityFeaturesTurnOffSimulatedTouch(getDisplayUiContext(), packageName));
+        }
+
         ProtoLog.i(WM_DEBUG_FOCUS_LIGHT, "setFocusedApp %s displayId=%d Callers=%s",
                 newFocus, getDisplayId(), Debug.getCallers(4));
         final Task oldTask = mFocusedApp != null ? mFocusedApp.getTask() : null;
@@ -4543,6 +4553,28 @@ class DisplayContent extends RootDisplayArea implements WindowManagerPolicy.Disp
 
         getInputMonitor().setFocusedAppLw(newFocus);
         return true;
+    }
+
+    public void ConfigCompatibilityFeaturesTurnOffSimulatedTouch(@NonNull Context context, String packageName){
+        boolean isTurnOffSimulatedTouch = false;
+        String selection = "PACKAGE_NAME = ? AND KEY_CODE = ? AND ACTIVITY_NAME = ?";
+        String[] selectionArgs = {packageName,"isTurnOffSimulatedTouch", ""};
+        String resultStr = null;
+        if(context != null){
+            resultStr = CompatibleConfig.queryStringValueData(context, "isTurnOffSimulatedTouch", packageName);
+            Slog.d(TAG,"isCompatibilityFeaturesTurnOffSimulatedTouch query resultStr: " + resultStr);
+        }else{
+            Slog.e(TAG,"isCompatibilityFeaturesTurnOffSimulatedTouch query failed, context is null.");
+        }
+        if(TextUtils.equals(resultStr, "true")){
+            isTurnOffSimulatedTouch = true;
+        }
+        if(isTurnOffSimulatedTouch){
+            SystemProperties.set("fde.click_as_touch", "false");
+        }else{
+            SystemProperties.set("fde.click_as_touch", "true");
+        }
+        Slog.d(TAG,"setFocusedApp: " + packageName + ", set click_as_touch: " + !isTurnOffSimulatedTouch);
     }
 
     /** Update the top activity and the uids of non-finishing activity */
