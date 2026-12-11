@@ -1882,6 +1882,7 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
         boolean coversTopBand = isOpaqueTopBandCover(
                 view, xInDecor, yInDecor, w, bottomInDecor, clipTop, decorWidth, minY, coverBottom);
 
+        boolean matchedLeafContent = false;
         if (view instanceof TextView) {
             final TextView tv = (TextView) view;
             if (hasVisibleText(tv.getText()) && h < Math.max(capTop * 4, 200)) {
@@ -1891,16 +1892,35 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
                     outDesc[0] = view.getClass().getSimpleName()
                             + "(" + drawnTop + ".." + bottomInDecor + ",txt)";
                 }
+                matchedLeafContent = true;
             }
-        } else if (!(view instanceof ViewGroup) && (view instanceof ImageView)
-                && view.isClickable()
-                && w <= Math.max(capTop * 4, 160)
-                && h <= Math.max(capTop * 3, 120)) {
-            final int drawnTop = Math.max(clipTop, yInDecor + view.getPaddingTop());
-            if (drawnTop >= minY && drawnTop <= maxScanY && drawnTop < outY[0]) {
-                outY[0] = drawnTop;
-                outDesc[0] = view.getClass().getSimpleName()
-                        + "(" + drawnTop + ".." + bottomInDecor + ",img_clk)";
+        }
+        if (!matchedLeafContent && !(view instanceof ViewGroup)) {
+            if (view instanceof ImageView && view.isClickable()
+                    && w <= Math.max(capTop * 4, 160)
+                    && h <= Math.max(capTop * 3, 120)) {
+                final int drawnTop = Math.max(clipTop, yInDecor + view.getPaddingTop());
+                if (drawnTop >= minY && drawnTop <= maxScanY && drawnTop < outY[0]) {
+                    outY[0] = drawnTop;
+                    outDesc[0] = view.getClass().getSimpleName()
+                            + "(" + drawnTop + ".." + bottomInDecor + ",img_clk)";
+                }
+            } else if (view.onCheckIsTextEditor() && h < Math.max(capTop * 4, 200)) {
+                final int drawnTop = Math.max(clipTop, yInDecor + view.getPaddingTop());
+                if (drawnTop >= minY && drawnTop <= maxScanY && drawnTop < outY[0]) {
+                    outY[0] = drawnTop;
+                    outDesc[0] = view.getClass().getSimpleName()
+                            + "(" + drawnTop + ".." + bottomInDecor + ",editor)";
+                }
+            } else if (view.isFocusable() && view.isClickable()
+                    && h <= Math.max(capTop * 2, 80)
+                    && (decorWidth <= 0 || w < decorWidth - 4)) {
+                final int drawnTop = Math.max(clipTop, yInDecor + view.getPaddingTop());
+                if (drawnTop >= minY && drawnTop <= maxScanY && drawnTop < outY[0]) {
+                    outY[0] = drawnTop;
+                    outDesc[0] = view.getClass().getSimpleName()
+                            + "(" + drawnTop + ".." + bottomInDecor + ",leaf_clk)";
+                }
             }
         }
 
