@@ -45,7 +45,9 @@ import kotlin.math.max
  * part of the device config.
  *
  * It makes clear that the page which is open right now becomes the main (left) window, because
- * that choice is not easy to undo. Confirming configures the activity and enables the feature.
+ * that choice is not easy to undo. A banner at the top states that the feature is experimental
+ * and may not apply to every page of every app. Confirming configures the activity and enables
+ * the feature.
  */
 class ParallelWorldConfigureDialog(
     private val context: Context,
@@ -76,6 +78,22 @@ class ParallelWorldConfigureDialog(
     )
     /** Border of the card, a translucent accent colour. */
     private val borderColor: Int = (accentColor and 0x00FFFFFF) or 0x40000000
+    /**
+     * The experimental notice has to stay readable on both the dark and the light card, so the
+     * amber pair is chosen from the card luminance.
+     */
+    private val experimentalOnDarkCard: Boolean =
+        (0.299 * Color.red(cardBackgroundColor)
+            + 0.587 * Color.green(cardBackgroundColor)
+            + 0.114 * Color.blue(cardBackgroundColor)) / 255.0 < 0.5
+    private val experimentalTextColor: Int =
+        if (experimentalOnDarkCard) EXPERIMENTAL_TEXT_ON_DARK else EXPERIMENTAL_TEXT_ON_LIGHT
+    private val experimentalBackgroundColor: Int =
+        if (experimentalOnDarkCard) {
+            EXPERIMENTAL_BACKGROUND_ON_DARK
+        } else {
+            EXPERIMENTAL_BACKGROUND_ON_LIGHT
+        }
     /**
      * Height of the dialog. It is measured from the content in the constructor: the card has a
      * fixed size, a content that is higher than the card would clip the buttons.
@@ -149,6 +167,23 @@ class ParallelWorldConfigureDialog(
     }
 
     private fun buildCard(): LinearLayout {
+        val experimental =
+            TextView(context).apply {
+                // Shown first and on its own amber chip so it is not lost among the body copy.
+                setText(R.string.parallel_world_configure_experimental)
+                setTextColor(experimentalTextColor)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, EXPERIMENTAL_TEXT_SIZE_SP)
+                setTypeface(typeface, Typeface.BOLD)
+                setLineSpacing(0f, LINE_SPACING_MULTIPLIER)
+                val padH = dp(EXPERIMENTAL_PADDING_H_DP)
+                val padV = dp(EXPERIMENTAL_PADDING_V_DP)
+                setPadding(padH, padV, padH, padV)
+                background =
+                    GradientDrawable().apply {
+                        cornerRadius = dp(EXPERIMENTAL_CORNER_DP).toFloat()
+                        setColor(experimentalBackgroundColor)
+                    }
+            }
         val title =
             TextView(context).apply {
                 setText(R.string.parallel_world_configure_title)
@@ -202,7 +237,8 @@ class ParallelWorldConfigureDialog(
                     setStroke(dp(STROKE_WIDTH_DP), borderColor)
                 }
             setPadding(padding, padding, padding, padding)
-            addView(title)
+            addView(experimental)
+            addView(title, blockParams(BLOCK_SPACING_DP))
             addView(message, blockParams(BLOCK_SPACING_DP))
             addView(hint, blockParams(BLOCK_SPACING_DP))
             addView(buttons, blockParams(BUTTONS_SPACING_DP))
@@ -274,6 +310,14 @@ class ParallelWorldConfigureDialog(
         const val ACTION_PADDING_DP = 10
         const val TITLE_TEXT_SIZE_SP = 16f
         const val TEXT_SIZE_SP = 13f
+        const val EXPERIMENTAL_TEXT_SIZE_SP = 18f
+        const val EXPERIMENTAL_PADDING_H_DP = 12
+        const val EXPERIMENTAL_PADDING_V_DP = 8
+        const val EXPERIMENTAL_CORNER_DP = 8
+        const val EXPERIMENTAL_TEXT_ON_DARK = 0xFFFFD54F.toInt()
+        const val EXPERIMENTAL_TEXT_ON_LIGHT = 0xFFE65100.toInt()
+        const val EXPERIMENTAL_BACKGROUND_ON_DARK = 0x33FFC107
+        const val EXPERIMENTAL_BACKGROUND_ON_LIGHT = 0x1AFF6D00
         const val ACTION_TEXT_SIZE_SP = 14f
         const val LINE_SPACING_MULTIPLIER = 1.3f
     }

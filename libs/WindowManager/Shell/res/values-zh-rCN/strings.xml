@@ -126,6 +126,7 @@
     <string name="parallel_world_enter_text">"进入平行视界"</string>
     <string name="parallel_world_exit_text">"退出平行视界"</string>
     <string name="parallel_world_enable_text">"启用平行视界"</string>
+    <string name="parallel_world_configure_experimental">"实验性功能：不一定适用于任意应用的任意页面。"</string>
     <string name="parallel_world_configure_title">"将当前页面设为平行视界主窗口？"</string>
     <string name="parallel_world_configure_message">"· 当前页面会成为左侧主窗口\n· 从它打开的其它页面会显示在右侧\n· 可随时在标题栏菜单里关闭"</string>
     <string name="parallel_world_configure_hint">"提示：启用后当前页面会固定在左侧作为主窗口，请确认这是你希望常驻左侧的页面（例如应用的主界面）。"</string>
