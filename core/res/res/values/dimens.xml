@@ -1105,6 +1105,8 @@
     <dimen name="resolver_dialog_button_corner_radius">8dp</dimen>
     <dimen name="resolver_dialog_button_min_width">76dp</dimen>
     <dimen name="resolver_dialog_button_text_size">14sp</dimen>
+    <dimen name="resolver_dialog_resize_edge">10dp</dimen>
+    <dimen name="resolver_dialog_resize_corner">18dp</dimen>
     <dimen name="resolver_dialog_icon_size">36dp</dimen>
     <dimen name="resolver_dialog_row_min_height">56dp</dimen>
     <dimen name="resolver_dialog_highlight_corner_radius">10dp</dimen>

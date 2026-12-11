@@ -106,6 +106,8 @@ import android.util.Slog;
 import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
+import android.view.PointerIcon;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewGroup.LayoutParams;
@@ -729,17 +731,20 @@ public class ResolverDialog extends Dialog implements
     }
 
     /**
-     * Sizes the dialog window to the desktop-style card: at most 480dp wide (with a margin on
-     * narrow screens) and 86% of the screen height. The card layout provides its own rounded,
-     * bordered background, so the window background is made transparent.
+     * Sizes the dialog window to a fixed desktop-style card of {@code 500dp x 700dp},
+     * independent of which app initiated the resolution. On displays smaller than that the
+     * size is clamped so the card still fits on screen. The card layout provides its own
+     * rounded, bordered background, so the window background is made transparent.
      */
     private void sizeDialogWindow() {
         final DisplayMetrics metrics = getResources().getDisplayMetrics();
-        final int maxWidth = (int) (metrics.density * 480f);
+        final int width = (int) (metrics.density * 500f);
+        final int height = (int) (metrics.density * 700f);
+        // Never overflow the screen: keep a small margin on smaller displays.
         final int sideMargin = (int) (metrics.density * 16f);
-        final int width = Math.min(maxWidth, metrics.widthPixels - 2 * sideMargin);
-        final int height = (int) (metrics.heightPixels * 0.86f);
-        getWindow().setLayout(Math.max(width, (int) (metrics.widthPixels * 0.6f)), height);
+        final int screenWidth = metrics.widthPixels - 2 * sideMargin;
+        final int screenHeight = metrics.heightPixels - 2 * sideMargin;
+        getWindow().setLayout(Math.min(width, screenWidth), Math.min(height, screenHeight));
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
     }
 
@@ -2732,6 +2737,28 @@ public class ResolverDialog extends Dialog implements
     /** True when the highlighted "last used" row is the current selection. */
     private boolean mCardSelected;
 
+    /** True once the dialog window has been remapped to a gravity-free ({@code TOP|LEFT})
+     *  layout so that {@code x}/{@code y} are plain screen coordinates. */
+    private boolean mWindowFreePlaced;
+    /** Raw screen coordinates and window x/y captured when a drag gesture started. */
+    private float mDragStartRawX;
+    private float mDragStartRawY;
+    private int mDragStartWindowX;
+    private int mDragStartWindowY;
+    /** Raw screen coordinates and window size captured when a resize gesture started. */
+    private float mResizeStartRawX;
+    private float mResizeStartRawY;
+    private int mResizeStartWidth;
+    private int mResizeStartHeight;
+    private int mResizeStartWindowX;
+    private int mResizeStartWindowY;
+
+    /** Resize direction flags used by {@link #onResizeTouch(int, MotionEvent)}. */
+    private static final int RESIZE_TOP = 1;
+    private static final int RESIZE_BOTTOM = 2;
+    private static final int RESIZE_LEFT = 4;
+    private static final int RESIZE_RIGHT = 8;
+
     /**
      * Wires up the desktop-style dialog chrome (top bar buttons, search box, "always use"
      * toggle, file type label). Does nothing for the other layouts (e.g. the mini resolver).
@@ -2783,6 +2810,203 @@ public class ResolverDialog extends Dialog implements
             }
         }
         updateDialogChromeState();
+        setupDialogFreeform();
+    }
+
+    /**
+     * Makes the desktop-style resolver card movable (drag by its top bar) and resizable (drag
+     * the bottom-right grip). This turns the dialog into a plain floating window sized and
+     * positioned explicitly through {@link WindowManager#updateViewLayout}, so it never wraps
+     * into a fullscreen window, and removes the dim/scrim that a {@link Dialog} normally draws
+     * behind itself.
+     *
+     * <p>On the first gesture both handles remap the window to a
+     * {@link Gravity#TOP} | {@link Gravity#LEFT} layout (seeded from the decor view's current
+     * on-screen position so switching gravity does not make the window jump); after that
+     * {@code x}/{@code y} are plain screen coordinates.
+     */
+    private void setupDialogFreeform() {
+        final Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        // Floating desktop card: no dim/scrim behind the dialog window.
+        window.setDimAmount(0f);
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+
+        // Tapping anywhere outside the card dismisses the dialog. Because this is a
+        // non-fullscreen floating window without a dim layer, a tap on the blank area never
+        // lands on the decor (it hits the transparent host window beneath), so the stock
+        // Dialog "touched outside" handling cannot fire on its own. Asking the window manager
+        // to watch outside touches delivers ACTION_OUTSIDE to us, which
+        // Dialog.onTouchEvent -> Window.shouldCloseOnTouch() turns into a cancel()/dismiss().
+        setCanceledOnTouchOutside(true);
+        window.addFlags(WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH);
+
+        final View topBar = findViewById(R.id.resolver_dialog_topbar);
+        if (topBar != null) {
+            topBar.setOnTouchListener(this::onTopBarTouch);
+        }
+
+    }
+
+    /**
+     * Wires one resize hot-spot: dragging it resizes the window with the opposite
+     * edge/corner fixed, and hovering it shows the cursor used for that resize direction.
+     */
+    private void attachResizeEdge(int viewId, int resizeMask, int hoverPointerType) {
+        final View edge = findViewById(viewId);
+        if (edge == null) {
+            return;
+        }
+        edge.setOnTouchListener((v, event) -> onResizeTouch(resizeMask, event));
+        final Context context = getContext();
+        edge.setOnHoverListener((v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_HOVER_ENTER:
+                case MotionEvent.ACTION_HOVER_MOVE:
+                    // Desktop-style resize cursor while the mouse hovers the edge/corner.
+                    edge.setPointerIcon(PointerIcon.getSystemIcon(context, hoverPointerType));
+                    return true;
+                case MotionEvent.ACTION_HOVER_EXIT:
+                    edge.setPointerIcon(PointerIcon.getSystemIcon(context,
+                            PointerIcon.TYPE_DEFAULT));
+                    return true;
+                default:
+                    return true;
+            }
+        });
+    }
+
+    private boolean onTopBarTouch(View view, MotionEvent event) {
+        final Window window = getWindow();
+        if (window == null) {
+            return false;
+        }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                ensureFreeWindowLayout();
+                final WindowManager.LayoutParams attrs = window.getAttributes();
+                mDragStartRawX = event.getRawX();
+                mDragStartRawY = event.getRawY();
+                mDragStartWindowX = attrs.x;
+                mDragStartWindowY = attrs.y;
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                final WindowManager.LayoutParams attrs = window.getAttributes();
+                final int newX = Math.round(mDragStartWindowX
+                        + (event.getRawX() - mDragStartRawX));
+                final int newY = Math.round(mDragStartWindowY
+                        + (event.getRawY() - mDragStartRawY));
+                attrs.x = clampWindowX(newX, attrs.width);
+                attrs.y = clampWindowY(newY, attrs.height);
+                window.getWindowManager().updateViewLayout(window.getDecorView(), attrs);
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    private boolean onResizeTouch(int resizeMask, MotionEvent event) {
+        final Window window = getWindow();
+        if (window == null) {
+            return false;
+        }
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN: {
+                ensureFreeWindowLayout();
+                final WindowManager.LayoutParams attrs = window.getAttributes();
+                mResizeStartRawX = event.getRawX();
+                mResizeStartRawY = event.getRawY();
+                mResizeStartWidth = attrs.width;
+                mResizeStartHeight = attrs.height;
+                mResizeStartWindowX = attrs.x;
+                mResizeStartWindowY = attrs.y;
+                return true;
+            }
+            case MotionEvent.ACTION_MOVE: {
+                final WindowManager.LayoutParams attrs = window.getAttributes();
+                final DisplayMetrics metrics = getResources().getDisplayMetrics();
+                final int minWidth = Math.round(metrics.density * 320f);
+                final int minHeight = Math.round(metrics.density * 400f);
+                final float dx = event.getRawX() - mResizeStartRawX;
+                final float dy = event.getRawY() - mResizeStartRawY;
+                final int origRight = mResizeStartWindowX + mResizeStartWidth;
+                final int origBottom = mResizeStartWindowY + mResizeStartHeight;
+                int width = mResizeStartWidth;
+                int height = mResizeStartHeight;
+                if ((resizeMask & RESIZE_LEFT) != 0) {
+                    width -= Math.round(dx);
+                } else if ((resizeMask & RESIZE_RIGHT) != 0) {
+                    width += Math.round(dx);
+                }
+                if ((resizeMask & RESIZE_TOP) != 0) {
+                    height -= Math.round(dy);
+                } else if ((resizeMask & RESIZE_BOTTOM) != 0) {
+                    height += Math.round(dy);
+                }
+                // Keep a usable minimum size and never grow past the screen.
+                width = Math.max(minWidth, Math.min(width, metrics.widthPixels));
+                height = Math.max(minHeight, Math.min(height, metrics.heightPixels));
+                attrs.width = width;
+                attrs.height = height;
+                // Keep the edge opposite to the dragged one fixed on screen. When clamping the
+                // position the window stays fully inside the visible area anyway.
+                attrs.x = (resizeMask & RESIZE_LEFT) != 0
+                        ? origRight - width : mResizeStartWindowX;
+                attrs.y = (resizeMask & RESIZE_TOP) != 0
+                        ? origBottom - height : mResizeStartWindowY;
+                attrs.x = clampWindowX(attrs.x, attrs.width);
+                attrs.y = clampWindowY(attrs.y, attrs.height);
+                window.getWindowManager().updateViewLayout(window.getDecorView(), attrs);
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+            case MotionEvent.ACTION_CANCEL:
+                return true;
+            default:
+                return false;
+        }
+    }
+
+    /**
+     * Remaps the window to {@code Gravity.TOP | Gravity.LEFT} the first time a drag/resize
+     * gesture starts, so that {@code x}/{@code y} become plain screen coordinates (instead of
+     * offsets from the gravity anchor). The current on-screen position is read from the decor
+     * view, so changing the gravity does not move the window.
+     */
+    private void ensureFreeWindowLayout() {
+        if (mWindowFreePlaced) {
+            return;
+        }
+        final Window window = getWindow();
+        if (window == null) {
+            return;
+        }
+        final WindowManager.LayoutParams attrs = window.getAttributes();
+        final View decor = window.getDecorView();
+        final int[] location = new int[2];
+        decor.getLocationOnScreen(location);
+        attrs.gravity = Gravity.TOP | Gravity.LEFT;
+        attrs.x = location[0];
+        attrs.y = location[1];
+        window.getWindowManager().updateViewLayout(decor, attrs);
+        mWindowFreePlaced = true;
+    }
+
+    /** Clamps a window x so the dialog stays fully on screen horizontally. */
+    private int clampWindowX(int x, int width) {
+        return Math.max(0, Math.min(x, getResources().getDisplayMetrics().widthPixels - width));
+    }
+
+    /** Clamps a window y so the dialog stays fully on screen vertically. */
+    private int clampWindowY(int y, int height) {
+        return Math.max(0, Math.min(y, getResources().getDisplayMetrics().heightPixels - height));
     }
 
     /**

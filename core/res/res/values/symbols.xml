@@ -6635,6 +6635,8 @@
   <java-symbol type="id" name="resolver_dialog_row_icon" />
   <java-symbol type="id" name="resolver_dialog_row_label" />
   <java-symbol type="id" name="resolver_dialog_search" />
+  <java-symbol type="id" name="resolver_dialog_topbar" />
+
   <java-symbol type="layout" name="resolver_dialog" />
   <java-symbol type="layout" name="resolver_dialog_highlight_row" />
   <java-symbol type="layout" name="resolver_dialog_section_header" />

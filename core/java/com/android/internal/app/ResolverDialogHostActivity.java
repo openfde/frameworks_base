@@ -49,6 +49,10 @@ public class ResolverDialogHostActivity extends Activity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // This host renders nothing of its own. Drop the default title bar: it would show the
+        // synthesized activity's label (the action title, e.g. "打开") as a stray caption next
+        // to the dialog. Must be requested before the window decor is created.
+        requestWindowFeature(Window.FEATURE_NO_TITLE);
         super.onCreate(savedInstanceState);
 
         // This host must not render anything itself: make its window fully transparent and

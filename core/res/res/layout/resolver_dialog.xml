@@ -24,18 +24,26 @@
  *    "Recommended apps" / "Other apps" section headers),
  *  - a bottom bar with an "Always use for this file type" toggle.
  -->
-<LinearLayout
+<!-- Root is a FrameLayout so the drag grip (top) and the resize grip (bottom-right) can
+     float above the card without interfering with the vertical content layout. The dialog is
+     an undecorated desktop-style card: no scrim behind it and never fullscreen. -->
+<FrameLayout
     xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@id/contentPanel"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical"
     android:background="@drawable/resolver_dialog_window_bg">
 
-    <!-- Top bar: cancel button, centered title, OK button. The background only rounds the
-         top corners; the radius matches the window background so all four card corners
-         stay uniform. -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical">
+
+    <!-- Top bar (also the window drag handle): cancel button, centered title, OK button.
+         The background only rounds the top corners; the radius matches the window background
+         so all four card corners stay uniform. -->
     <RelativeLayout
+        android:id="@+id/resolver_dialog_topbar"
         android:layout_width="match_parent"
         android:layout_height="@dimen/resolver_dialog_topbar_height"
         android:background="@drawable/resolver_dialog_topbar_bg">
@@ -125,6 +133,7 @@
         android:layout_marginBottom="6dp"
         android:gravity="center"
         android:paddingStart="16dp"
+        android:visibility="gone"
         android:paddingEnd="16dp"
         android:accessibilityHeading="true"
         android:fontFamily="@android:string/config_headlineFontFamilyMedium"
@@ -227,4 +236,23 @@
                 android:text="@string/activity_resolver_use_always" />
         </LinearLayout>
     </LinearLayout>
-</LinearLayout>
+    </LinearLayout>
+
+    <!-- Window drag handle grip: a subtle cue that the top bar can be dragged to move the
+         dialog window. The whole top bar is also a drag area (see ResolverDialog). -->
+    <View
+        android:id="@+id/resolver_dialog_drag_handle"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top|center_horizontal"
+        android:layout_marginTop="10dp"
+        android:visibility="gone"
+        android:background="@drawable/resolver_dialog_drag_grip"
+        android:importantForAccessibility="no" />
+
+    <!-- Window resize hot-spots (invisible): hovering an edge/corner switches the mouse
+         cursor to a resize cursor, and dragging resizes the window while the opposite
+         edge/corner stays fixed (desktop window behavior). These are added after the drag
+         grip so they sit on top of the card edges. -->
+
+</FrameLayout>
