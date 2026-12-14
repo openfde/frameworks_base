@@ -292,6 +292,7 @@
     <string name="parallel_world_enter_text">Enter Parallel World</string>
     <string name="parallel_world_exit_text">Exit Parallel World</string>
     <string name="parallel_world_enable_text">Enable Parallel World</string>
+    <string name="parallel_world_configure_experimental">Experimental: this may not work on every page of every app.</string>
     <string name="parallel_world_configure_title">Set this page as the main window?</string>
     <string name="parallel_world_configure_message">· The current page becomes the left main window\n· Pages opened from it appear on the right\n· It can be turned off in the window menu</string>
     <string name="parallel_world_configure_hint">Note: the current page becomes the fixed left main window. Make sure it is the page you want to keep there (e.g. the app\'s main screen).</string>
