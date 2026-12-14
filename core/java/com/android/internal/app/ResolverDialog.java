@@ -1791,8 +1791,11 @@ public class ResolverDialog extends Dialog implements
                 (ListView) mMultiProfilePagerAdapter.getActiveAdapterView();
 
         // In the redesigned dialog the last used app is shown as the highlighted row; it is
-        // the default selection so that the OK button can open it directly.
-        if (listAdapter.hasFilteredItem()) {
+        // the default selection so that the OK button can open it directly. Only treat the
+        // highlighted row as the selection when there really is a last used item in the list
+        // (getFilteredItem() != null); hasFilteredItem() alone can be true while no such item
+        // exists, which would enable the OK button for a card that has nothing to open.
+        if (listAdapter.getFilteredItem() != null) {
             mCardSelected = true;
             updateDialogChromeState();
             return;
@@ -3606,7 +3609,11 @@ public class ResolverDialog extends Dialog implements
         }
 
         private boolean hasHighlightedRow() {
-            return mBase.hasFilteredItem();
+            // Only present a highlighted row when there is an actual "last used" item in the
+            // current resolution. hasFilteredItem() can be true while getFilteredItem() is
+            // null (the stored last-chosen is not in the resolved list), which would render a
+            // phantom/empty card above the "Recommended apps" section.
+            return mBase.getFilteredItem() != null;
         }
 
         /** @return the base list positions shown (in display order) after filtering. */
@@ -3843,18 +3850,25 @@ public class ResolverDialog extends Dialog implements
             }
             // Rebind the label on every bind so that asynchronously loaded labels show up.
             final DisplayResolveInfo item = mBase.getFilteredItem();
+            if (item == null) {
+                // No valid "last used" item for this resolution: never show stale content.
+                mHighlightedRow.setVisibility(View.GONE);
+                return mHighlightedRow;
+            }
+            mHighlightedRow.setVisibility(View.VISIBLE);
             final TextView label = mHighlightedRow.findViewById(R.id.resolver_dialog_row_label);
-            final CharSequence text = item != null && item.hasDisplayLabel()
-                    ? item.getDisplayLabel() : "";
+            final CharSequence text = item.hasDisplayLabel() ? item.getDisplayLabel() : "";
             if (!TextUtils.equals(text, label.getText())) {
                 label.setText(text);
             }
-            // Kick off the icon load when the row is first bound.
+            // Always (re)bind the icon against the current item. The loader is bound to the
+            // item through a tag on the view, so it no-ops when the icon is already correct,
+            // drops stale icons when the item changed, and never lets an older async load
+            // overwrite the icon of a newer item. This guarantees the icon always matches the
+            // label above the "Recommended apps" section.
             final ImageView iconView = mHighlightedRow.findViewById(
                     R.id.resolver_dialog_row_icon);
-            if (iconView.getDrawable() == null && item != null) {
-                mBase.loadFilteredItemIconTaskAsync(iconView);
-            }
+            mBase.loadFilteredItemIcon(iconView, item);
             return mHighlightedRow;
         }
 

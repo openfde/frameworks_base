@@ -758,19 +758,49 @@ public class ResolverListAdapter extends BaseAdapter {
 
     void loadFilteredItemIconTaskAsync(@NonNull ImageView iconView) {
         final DisplayResolveInfo iconInfo = getFilteredItem();
-        if (iconView != null && iconInfo != null) {
-            new AsyncTask<Void, Void, Drawable>() {
-                @Override
-                protected Drawable doInBackground(Void... params) {
-                    return loadIconForResolveInfo(iconInfo.getResolveInfo());
-                }
-
-                @Override
-                protected void onPostExecute(Drawable d) {
-                    iconView.setImageDrawable(d);
-                }
-            }.execute();
+        if (iconInfo != null) {
+            loadFilteredItemIcon(iconView, iconInfo);
         }
+    }
+
+    /**
+     * Asynchronously loads the icon for {@code iconInfo} into {@code iconView}, but only
+     * commits it if {@code iconView} is still bound to {@code iconInfo} when the load
+     * finishes. Each image view carries a tag holding the item it currently represents, so:
+     *
+     * <ul>
+     *   <li>a stale icon is dropped as soon as the view switches to another item, and</li>
+     *   <li>an older in-flight load can never overwrite the icon of a newer item.</li>
+     * </ul>
+     *
+     * This keeps the "last used" row consistent when the resolver list is rebuilt (package
+     * changes, profile switches, ...) and prevents the row from ever showing an icon that
+     * belongs to a different app than the label it displays.
+     */
+    void loadFilteredItemIcon(@NonNull ImageView iconView, @NonNull DisplayResolveInfo iconInfo) {
+        if (iconView.getTag() == iconInfo) {
+            // Already showing (or loading) this item's icon.
+            return;
+        }
+        iconView.setTag(iconInfo);
+        // Drop any stale drawable right away so a mismatched icon is never displayed, even
+        // while the correct one is still loading.
+        iconView.setImageDrawable(null);
+        new AsyncTask<Void, Void, Drawable>() {
+            @Override
+            protected Drawable doInBackground(Void... params) {
+                return loadIconForResolveInfo(iconInfo.getResolveInfo());
+            }
+
+            @Override
+            protected void onPostExecute(Drawable d) {
+                // Only commit if the view still represents the item this icon belongs to.
+                if (iconView.getTag() != iconInfo) {
+                    return;
+                }
+                iconView.setImageDrawable(d);
+            }
+        }.execute();
     }
 
     @VisibleForTesting
