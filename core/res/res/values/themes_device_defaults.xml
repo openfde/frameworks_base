@@ -2640,6 +2640,10 @@ easier.
              UI_MODE_NIGHT_YES and break the fixed-size/desktop-card behavior. Declaring it
              here pins the floating behavior regardless of uiMode. -->
         <item name="windowIsFloating">true</item>
+        <!-- Fade the card in/out instead of inheriting the base resolver sheet's slide-from-bottom
+             animation (ResolverCommon maps windowAnimationStyle to
+             Animation.DeviceDefault.Activity.Resolver -> resolver_launch_anim). -->
+        <item name="windowAnimationStyle">@style/Animation.DeviceDefault.Dialog.ResolverDialog</item>
         <!-- App rows use resolve_list_item with ?attr/activatedBackgroundIndicator; point it at
              a dialog-specific selector so the selected row is light blue and the desktop mouse
              cursor gets a hover tint (see ResolverDialog, which toggles the hovered state). -->
@@ -2667,6 +2671,24 @@ easier.
         <!-- Handle close for profile switching -->
         <item name="activityOpenExitAnimation">@anim/resolver_close_anim</item>
         <item name="taskOpenExitAnimation">@anim/resolver_close_anim</item>
+    </style>
+
+    <!-- Window animation for the floating ResolverDialog: quick pure fade in/out (~100ms).
+         The inherited Animation.DeviceDefault.Activity.Resolver slides the sheet up from the
+         bottom (resolver_launch_anim); the dialog instead briefly fades like a standard dialog,
+         in both the activity/task open/close and the window-level enter/exit paths. -->
+    <style name="Animation.DeviceDefault.Dialog.ResolverDialog"
+           parent="Animation.DeviceDefault.Activity.Resolver">
+        <item name="activityOpenEnterAnimation">@anim/resolver_dialog_fade_in</item>
+        <item name="activityOpenExitAnimation">@anim/resolver_dialog_fade_out</item>
+        <item name="activityCloseEnterAnimation">@anim/resolver_dialog_fade_in</item>
+        <item name="activityCloseExitAnimation">@anim/resolver_dialog_fade_out</item>
+        <item name="taskOpenEnterAnimation">@anim/resolver_dialog_fade_in</item>
+        <item name="taskOpenExitAnimation">@anim/resolver_dialog_fade_out</item>
+        <item name="taskCloseEnterAnimation">@anim/resolver_dialog_fade_in</item>
+        <item name="taskCloseExitAnimation">@anim/resolver_dialog_fade_out</item>
+        <item name="windowEnterAnimation">@anim/resolver_dialog_fade_in</item>
+        <item name="windowExitAnimation">@anim/resolver_dialog_fade_out</item>
     </style>
 
     <!-- @hide DeviceDefault themes for the autofill FillUi -->
