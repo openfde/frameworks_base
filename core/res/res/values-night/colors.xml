@@ -82,7 +82,9 @@
     <color name="resolver_dialog_cancel_button_background_pressed">#FF575B61</color>
     <color name="resolver_dialog_ok_button_background">#FF43A047</color>
     <color name="resolver_dialog_ok_button_background_pressed">#FF388E3C</color>
-    <color name="resolver_dialog_highlight_row_background">#FF3D4A2F</color>
+    <color name="resolver_dialog_highlight_row_background">#FF28344A</color>
+    <color name="resolver_dialog_row_hovered">#FF31415F</color>
+    <color name="resolver_dialog_row_pressed">#FF3B4D76</color>
     <color name="resolver_dialog_text_primary">#FFE8EAED</color>
     <color name="resolver_dialog_text_secondary">#FF9AA0A6</color>
     <color name="resolver_dialog_divider">#FF45484D</color>

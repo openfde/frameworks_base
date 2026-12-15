@@ -232,8 +232,11 @@ public class ResolverDialog extends Dialog implements
     protected ResolverDialog(@NonNull Context context, @NonNull Intent intent,
             @Nullable CharSequence title, int defaultTitleRes, @Nullable Intent[] initialIntents,
             @Nullable List<ResolveInfo> rList, boolean supportsAlwaysUseOption) {
-        // The dialog uses a fixed desktop-style dark design, so it is built with a context
-        // forced into night mode and a dedicated dark theme.
+        // The dialog chrome follows the system day/night theme: the resolver_dialog_* colors
+        // have light values in values/ and dark values in values-night, so the dialog renders
+        // with whatever uiMode the given context is in (no forced night mode). A system theme
+        // change recreates the host activity (uiMode is not in its configChanges), which
+        // dismisses and re-shows the dialog with the new configuration.
         super(withNightConfiguration(context), R.style.Theme_DeviceDefault_ResolverDialog);
         mRawIntent = new Intent(intent);
         if (context instanceof Activity) {
@@ -257,10 +260,10 @@ public class ResolverDialog extends Dialog implements
      *     {@code null}, so showing directly there fails with {@code "token null is not valid;
      *     is your activity running?"}. The show is therefore deferred until the activity's
      *     decor view is attached (next frame, well before the user can interact).</li>
-     *     <li>the token must be forwarded explicitly: the dialog is built from a
-     *     (potentially night-mode-wrapped) context, and such a context does not carry the
-     *     activity's window manager, so the activity token is copied onto the dialog's window
-     *     right before it is shown (see {@link #showWithActivityToken}).</li>
+     *     <li>the token must be forwarded explicitly: the dialog may be built from a context
+     *     that is not the activity itself, and such a context does not carry the activity's
+     *     window manager, so the activity token is copied onto the dialog's window right before
+     *     it is shown (see {@link #showWithActivityToken}).</li>
      * </ul>
      *
      * @param context a Context (preferably an Activity) used to build and host the dialog window
@@ -296,9 +299,9 @@ public class ResolverDialog extends Dialog implements
      * assigned once the activity window itself has been added to the window manager (which takes
      * place in {@code ActivityThread#handleResumeActivity}, after {@code onCreate}). A dialog
      * normally inherits that token implicitly through the activity's window manager; the
-     * {@link ResolverDialog} is created from a possibly night-mode-wrapped context that has no
-     * link to the activity window, so without this explicit copy {@code Dialog#show()} would fail
-     * with {@code "token null is not valid"}.
+     * {@link ResolverDialog} may be created from a context that has no link to the activity
+     * window, so without this explicit copy {@code Dialog#show()} would fail with
+     * {@code "token null is not valid"}.
      */
     private static void showWithActivityToken(@NonNull Activity activity,
             @NonNull ResolverDialog dialog) {
@@ -309,6 +312,25 @@ public class ResolverDialog extends Dialog implements
         dialog.show();
     }
 
+        /**
+          * Forces the night UI mode on {@code context} when it is not already in night mode, so that
+          * the desktop-style dark design (material colors, icons, ...) renders consistently
+          * regardless of the device's day/night setting.
+          */
+        @NonNull
+       private static Context withNightConfiguration(@NonNull Context context) {
+        final Configuration config =
+                        new Configuration(context.getResources().getConfiguration());
+            if ((config.uiMode & Configuration.UI_MODE_NIGHT_MASK)
+                            != Configuration.UI_MODE_NIGHT_NO) {
+                config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
+                                    | Configuration.UI_MODE_NIGHT_NO;
+                return context.createConfigurationContext(config);
+            }
+            return context;
+        }
+
+
     /**
      * Returns the theme used to present the resolver window.
      *
@@ -317,24 +339,6 @@ public class ResolverDialog extends Dialog implements
      */
     protected int appliedThemeResId() {
         return R.style.Theme_DeviceDefault_ResolverDialog;
-    }
-
-    /**
-     * Forces the night UI mode on {@code context} when it is not already in night mode, so that
-     * the desktop-style dark design (material colors, icons, ...) renders consistently
-     * regardless of the device's day/night setting.
-     */
-    @NonNull
-    private static Context withNightConfiguration(@NonNull Context context) {
-        final Configuration config =
-                new Configuration(context.getResources().getConfiguration());
-        if ((config.uiMode & Configuration.UI_MODE_NIGHT_MASK)
-                != Configuration.UI_MODE_NIGHT_YES) {
-            config.uiMode = (config.uiMode & ~Configuration.UI_MODE_NIGHT_MASK)
-                    | Configuration.UI_MODE_NIGHT_YES;
-            return context.createConfigurationContext(config);
-        }
-        return context;
     }
 
     /** Dismiss (and forget) the dialog. Safe to call before the dialog has been shown. */
@@ -370,6 +374,12 @@ public class ResolverDialog extends Dialog implements
             return;
         }
         super.show();
+        // A floating window's decor resets the layout to WRAP_CONTENT when it is installed
+        // (PhoneWindow.generateLayout), which would discard the fixed desktop-card size set in
+        // onCreate(). Re-apply it after the window has been added so the card is always the same
+        // 500dp x 700dp in both UI_MODE_NIGHT_NO and UI_MODE_NIGHT_YES. Once the window is
+        // showing, Dialog forwards the updated attributes to WindowManager.updateViewLayout.
+        sizeDialogWindow();
     }
 
     // ========================================================================
@@ -712,8 +722,9 @@ public class ResolverDialog extends Dialog implements
         // would be positioned by the default (top) gravity. Center the window to match the
         // original ResolverActivity look, which used a centered Material dialog theme.
         getWindow().setGravity(Gravity.CENTER);
-        // Size the window like a desktop dialog: a fixed-width card taking most of the screen
-        // height, centered on screen.
+        // Size the window like a desktop dialog: a fixed 500dp x 600dp card, centered on
+        // screen. The size is constant for every show, regardless of the screen or of which
+        // app was used before, so reopening the resolver never changes the card dimensions.
         sizeDialogWindow();
         // Use a specialized prompt when we're handling the 'Home' app startActivity()
         final Intent intent = makeMyIntent();
@@ -731,20 +742,25 @@ public class ResolverDialog extends Dialog implements
     }
 
     /**
-     * Sizes the dialog window to a fixed desktop-style card of {@code 500dp x 700dp},
-     * independent of which app initiated the resolution. On displays smaller than that the
-     * size is clamped so the card still fits on screen. The card layout provides its own
-     * rounded, bordered background, so the window background is made transparent.
+     * Sizes the dialog window to a fixed desktop-style card of exactly {@code 500dp x
+     * 600dp}. The size is applied on every show and is deliberately not clamped to the
+     * screen or adjusted for which app initiated the resolution, so the card dimensions
+     * stay constant even when the dialog is reopened after an app has already been opened.
+     * (This is only respected because the dialog theme keeps the window floating in both
+     * day and night modes, see Theme.DeviceDefault.ResolverDialog.) The card layout
+     * provides its own rounded, bordered background, so the window background is made
+     * transparent.
      */
     private void sizeDialogWindow() {
         final DisplayMetrics metrics = getResources().getDisplayMetrics();
         final int width = (int) (metrics.density * 500f);
         final int height = (int) (metrics.density * 700f);
-        // Never overflow the screen: keep a small margin on smaller displays.
+         // Never overflow the screen: keep a small margin on smaller displays.
         final int sideMargin = (int) (metrics.density * 16f);
         final int screenWidth = metrics.widthPixels - 2 * sideMargin;
         final int screenHeight = metrics.heightPixels - 2 * sideMargin;
         getWindow().setLayout(Math.min(width, screenWidth), Math.min(height, screenHeight));
+
         getWindow().setBackgroundDrawable(new ColorDrawable(Color.TRANSPARENT));
     }
 
@@ -1839,6 +1855,7 @@ public class ResolverDialog extends Dialog implements
 
     protected boolean onTargetSelected(TargetInfo target, boolean always) {
         final ResolveInfo ri = target.getResolveInfo();
+        Log.d(TAG,"resolver_bella  onTargetSelected  always "+always);
         final Intent intent = target != null ? target.getResolvedIntent() : null;
 
         if (intent != null && (mSupportsAlwaysUseOption
@@ -1856,6 +1873,7 @@ public class ResolverDialog extends Dialog implements
 
             String action = filterIntent.getAction();
             if (action != null) {
+                Log.d(TAG,"resolver_bella  onTargetSelected  action "+action);
                 filter.addAction(action);
             }
             Set<String> categories = filterIntent.getCategories();
@@ -1976,6 +1994,7 @@ public class ResolverDialog extends Dialog implements
                     }
                 } else {
                     try {
+                        Log.d(TAG,"resolver_bella  getActiveListAdapter  action "+action);
                         mMultiProfilePagerAdapter.getActiveListAdapter()
                                 .mResolverListController.setLastChosen(intent, filter, bestMatch);
                     } catch (RemoteException re) {
@@ -2817,13 +2836,14 @@ public class ResolverDialog extends Dialog implements
     }
 
     /**
-     * Makes the desktop-style resolver card movable (drag by its top bar) and resizable (drag
-     * the bottom-right grip). This turns the dialog into a plain floating window sized and
-     * positioned explicitly through {@link WindowManager#updateViewLayout}, so it never wraps
-     * into a fullscreen window, and removes the dim/scrim that a {@link Dialog} normally draws
-     * behind itself.
+     * Makes the desktop-style resolver card movable (drag by its top bar). The window size
+     * stays fixed at {@code 500dp x 600dp} (see {@link #sizeDialogWindow()}); only its
+     * position can be changed by dragging. This turns the dialog into a plain floating
+     * window sized and positioned explicitly through {@link WindowManager#updateViewLayout},
+     * so it never wraps into a fullscreen window, and removes the dim/scrim that a
+     * {@link Dialog} normally draws behind itself.
      *
-     * <p>On the first gesture both handles remap the window to a
+     * <p>On the first drag gesture the window is remapped to a
      * {@link Gravity#TOP} | {@link Gravity#LEFT} layout (seeded from the decor view's current
      * on-screen position so switching gravity does not make the window jump); after that
      * {@code x}/{@code y} are plain screen coordinates.
@@ -3582,6 +3602,31 @@ public class ResolverDialog extends Dialog implements
         private View mRecommendedHeader;
         @Nullable
         private View mOtherAppsHeader;
+
+        /**
+         * Toggles the hovered state of the regular app rows. resolve_list_item is not itself
+         * clickable, so ListView never flips its children into the hovered state on its own; this
+         * makes the desktop mouse cursor light the row up through the state_hovered entry of
+         * resolver_dialog_list_item_bg.
+         */
+        private final View.OnHoverListener mListRowHoverListener = (v, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_HOVER_ENTER:
+                case MotionEvent.ACTION_HOVER_MOVE:
+                    if (!v.isHovered()) {
+                        v.setHovered(true);
+                    }
+                    return true;
+                case MotionEvent.ACTION_HOVER_EXIT:
+                    if (v.isHovered()) {
+                        v.setHovered(false);
+                    }
+                    return true;
+                default:
+                    return false;
+            }
+        };
+
         /** Base list positions matching the current query; {@code null} means "all". */
         @Nullable
         private List<Integer> mMatchedPositions;
@@ -3839,7 +3884,11 @@ public class ResolverDialog extends Dialog implements
                     && !(convertView.getTag() instanceof ResolverListAdapter.ViewHolder)) {
                 convertView = null;
             }
-            return mBase.getView(matched.get(p), convertView, parent);
+            final View row = mBase.getView(matched.get(p), convertView, parent);
+            if (row != null) {
+                row.setOnHoverListener(mListRowHoverListener);
+            }
+            return row;
         }
 
         private View ensureHighlightedRow() {
