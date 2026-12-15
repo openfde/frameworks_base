@@ -23,6 +23,7 @@ import android.animation.ValueAnimator
 import android.annotation.ColorInt
 import android.app.ActivityManager.RunningTaskInfo
 import android.app.TaskInfo
+import android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Resources
@@ -838,11 +839,24 @@ class LayoutMenu(
             // The parallel world entry is offered for every task: for the packages of the device
             // config it toggles the feature, for the others it offers to configure the current
             // page as the main window first.
+            val isFullscreenTask =
+                taskInfo.configuration.windowConfiguration.windowingMode == WINDOWING_MODE_FULLSCREEN
             val parallelWorldType = taskInfo.magicWindowType
             val isParallelWorldTask = parallelWorldType == TaskInfo.MAGIC_WINDOW_TYPE_IN_PARALLEL
             val isParallelWorldOn = isParallelWorldTask || taskInfo.magicWindowEnabled
+            fullscreenToggleButton.isEnabled = !isParallelWorldOn
+            sizeToggleFullscreenContainer.isEnabled = !isParallelWorldOn
+            fullscreenToggleButton.alpha =
+                if (fullscreenToggleButton.isEnabled) 1f else DISABLED_OPTION_ALPHA
+            sizeToggleFullscreenButtonText.alpha =
+                if (fullscreenToggleButton.isEnabled) 1f else DISABLED_OPTION_ALPHA
             val isParallelWorldConfigured = parallelWorldType != TaskInfo.MAGIC_WINDOW_TYPE_NONE
             parallelWorldContainer.isVisible = true
+            parallelWorldButton.isEnabled = !isFullscreenTask
+            parallelWorldContainer.isEnabled = !isFullscreenTask
+            parallelWorldButton.alpha = if (parallelWorldButton.isEnabled) 1f else DISABLED_OPTION_ALPHA
+            parallelWorldText.alpha =
+                if (parallelWorldButton.isEnabled) 1f else DISABLED_OPTION_ALPHA
             // The on/off state is conveyed by the label ("进入/退出平行视界"). Selection is
             // reserved for the hover highlight; setting it here made the mode stay highlighted
             // forever whenever the feature was enabled.
@@ -932,7 +946,9 @@ class LayoutMenu(
                         startDelay = CONTROLS_ALPHA_OPEN_MENU_ANIMATION_DELAY_MS
                         addUpdateListener {
                             val value = animatedValue as Float
-                            animatingControls.forEach { view -> view.alpha = value }
+                            animatingControls.forEach { view ->
+                                view.alpha = value * (if (view.isEnabled) 1f else DISABLED_OPTION_ALPHA)
+                            }
                         }
                     },
                 )
@@ -1115,7 +1131,7 @@ class LayoutMenu(
         /** Returns the option container under (x, y), expressed in rootView coordinates. */
         private fun findHoveredOption(x: Float, y: Float): View? {
             for ((optionContainer, _) in hoverOptions) {
-                if (!optionContainer.isVisible) continue
+                if (!optionContainer.isVisible || !optionContainer.isEnabled) continue
                 optionContainer.getDrawingRect(optionHitRect)
                 rootView.offsetDescendantRectToMyCoords(optionContainer, optionHitRect)
                 if (optionHitRect.contains(x.toInt(), y.toInt())) return optionContainer
@@ -2063,6 +2079,7 @@ class LayoutMenu(
         private const val CONTROLS_ALPHA_OPEN_MENU_ANIMATION_DELAY_MS = 33L
         private const val CONTAINER_ALPHA_CLOSE_MENU_ANIMATION_DELAY_MS = 33L
         private const val MENU_Z_TRANSLATION = 1f
+        private const val DISABLED_OPTION_ALPHA = 0.4f
         // fde start MAGIC WINDOW -> parallel world
         private const val TAG = "ParallelWorld"
         /** Time to wait for the layout menu to close before showing the configure dialog. */

@@ -2968,6 +2968,13 @@ public class DisplayPolicy {
         return task != null && !task.getBounds().equals(mDisplayContent.getBounds());
     }
 
+    // fde fix: parallel world and fullscreen are mutually exclusive. Use the task state instead
+    // of bounds or filling content, which can lag while adjacent TaskFragments are created.
+    private boolean isFocusedTaskInParallelWorld() {
+        final Task task = mFocusedWindow != null ? mFocusedWindow.getTask() : null;
+        return task != null && task.type == Task.IN_PARALLEL_WINDOW;
+    }
+
     public int getFocusedTaskId() {
         if (mFocusedWindow == null) {
             return -1;
@@ -3004,10 +3011,11 @@ public class DisplayPolicy {
 
     private void updateAutoHideState() {
         final boolean hasVisibleFreeformTask = hasVisibleNonFullscreenFreeformTask();
-        if (hasVisibleFreeformTask || isHomeOnTop()) {
+        if (hasVisibleFreeformTask || isFocusedTaskInParallelWorld() || isHomeOnTop()) {
             mFullscreenSessionActive = false;
         }
         final boolean fullscreenOnTop = !hasVisibleFreeformTask
+                && !isFocusedTaskInParallelWorld()
                 && !mInFreeformMode
                 && mFocusedWindow != null
                 && mFocusedWindow.getActivityType() == WindowConfiguration.ACTIVITY_TYPE_STANDARD
@@ -3037,9 +3045,8 @@ public class DisplayPolicy {
 
     /**
      * Hides the system bar insets as soon as a fullscreen app takes over. A new fullscreen
-     * session reveals the bars transiently so they remain visible until the auto-hide timeout.
-     * Re-entering fullscreen after a transient focus loss in the same session only enforces the
-     * hidden state, preventing in-app navigation from revealing the status bar and the dock.
+     * session briefly reveals the bars so the dock is not rendered as a navigation bar inset.
+     * Re-entering fullscreen in the same session only enforces the hidden state.
      */
     private void hideSystemBarsOnFullscreen() {
         synchronized (mLock) {

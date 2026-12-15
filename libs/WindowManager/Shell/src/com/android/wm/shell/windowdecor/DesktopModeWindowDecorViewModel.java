@@ -46,6 +46,7 @@ import android.app.ActivityManager.RunningTaskInfo;
 import android.app.ActivityOptions;
 import android.app.ActivityTaskManager;
 import android.app.IActivityManager;
+import android.app.TaskInfo;
 import android.app.compat.CompatChanges;
 import android.content.Context;
 import android.content.Intent;
@@ -1086,6 +1087,12 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
         if (DragPositioningCallbackUtility.isDragDisabledForTopActivity(
                 decoration.getTaskInfo())) {
             Log.d(TAG, "moveToFullscreen ignored for filtered splash activity, taskId=" + taskId);
+            return;
+        }
+        final RunningTaskInfo taskInfo = decoration.getTaskInfo();
+        if (taskInfo.magicWindowType == TaskInfo.MAGIC_WINDOW_TYPE_IN_PARALLEL
+                || taskInfo.magicWindowEnabled) {
+            Log.d(TAG, "moveToFullscreen ignored for parallel world task, taskId=" + taskId);
             return;
         }
         if (isTaskInSplitScreen(taskId)) {
@@ -2316,6 +2323,11 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
         // fde start MAGIC WINDOW -> parallel world
         @Override
         public void onSetParallelWorldEnabled(int taskId, boolean enabled) {
+            if (enabled && isTaskFullscreen(taskId)) {
+                Log.d(TAG, "onSetParallelWorldEnabled ignored for fullscreen task, taskId="
+                        + taskId);
+                return;
+            }
             WdLog.logD(TAG, "Using DefaultWindowDecorationActions to set parallel world of task=%d"
                     + " to %b", taskId, enabled);
             try {
@@ -2328,6 +2340,11 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
 
         @Override
         public void onConfigureParallelWorldMain(int taskId) {
+            if (isTaskFullscreen(taskId)) {
+                Log.d(TAG, "onConfigureParallelWorldMain ignored for fullscreen task, taskId="
+                        + taskId);
+                return;
+            }
             WdLog.logD(TAG, "Using DefaultWindowDecorationActions to configure the parallel world"
                     + " main window of task=%d", taskId);
             try {
@@ -2337,6 +2354,13 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
             }
         }
         // fde end
+
+        private boolean isTaskFullscreen(int taskId) {
+            final WindowDecorationWrapper decoration = mViewModel.mWindowDecorByTaskId.get(taskId);
+            return decoration != null
+                    && decoration.getTaskInfo().configuration.windowConfiguration.getWindowingMode()
+                            == WINDOWING_MODE_FULLSCREEN;
+        }
 
         @Override
         public void onClose(@NonNull RunningTaskInfo taskInfo) {
