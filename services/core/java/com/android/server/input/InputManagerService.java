@@ -146,6 +146,7 @@ import android.view.WindowManager;
 import android.view.WindowManagerPolicyConstants;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodSubtype;
+import android.widget.Toast;
 
 import com.android.internal.R;
 import com.android.internal.annotations.GuardedBy;
@@ -162,6 +163,7 @@ import com.android.server.DisplayThread;
 import com.android.server.IoThread;
 import com.android.server.LocalServices;
 import com.android.server.SystemService;
+import com.android.server.UiThread;
 import com.android.server.Watchdog;
 import com.android.server.attention.AttentionManagerService;
 import com.android.server.attention.InteractionProviderInternal;
@@ -171,6 +173,7 @@ import com.android.server.input.debug.FocusEventDebugView;
 import com.android.server.input.debug.TouchpadDebugViewController;
 import com.android.server.policy.WindowManagerPolicy;
 import com.android.server.utils.AnrTimer;
+import com.android.server.wm.WindowManagerInternal;
 
 import libcore.io.IoUtils;
 
@@ -1147,14 +1150,30 @@ public class InputManagerService extends IInputManager.Stub
      */
     @Override // Binder call
     public InputDevice getInputDevice(int deviceId) {
+        final int callingUid = Binder.getCallingUid();
+        InputDevice result = null;
         synchronized (mInputDevicesLock) {
             for (final InputDevice inputDevice : mInputDevices) {
                 if (inputDevice.getId() == deviceId) {
-                    return inputDevice;
+                    Slog.d("fde_mouse_probe", "getInputDevice: pid=" + Binder.getCallingPid()
+                            + " uid=" + callingUid + " id=" + deviceId
+                            + " name=" + inputDevice.getName()
+                            + " sources=0x" + Integer.toHexString(inputDevice.getSources())
+                            + " external=" + inputDevice.isExternal()
+                            + " virtual=" + inputDevice.isVirtual());
+                    result = inputDevice;
+                    break;
                 }
             }
         }
-        return null;
+        if (result != null && isAutoPointerTargetUid(callingUid)
+                && (result.getSources() & InputDevice.SOURCE_MOUSE_RELATIVE) != 0) {
+            final int confirm = consumeAutoPointerPending(callingUid);
+            if (confirm >= 0) {
+                scheduleConfirmedAutoPointerModeSwitch(confirm == 1 /*force*/);
+            }
+        }
+        return result;
     }
 
     // Binder call
@@ -1447,12 +1466,61 @@ public class InputManagerService extends IInputManager.Stub
                 && mode != View.POINTER_CAPTURE_MODE_RELATIVE) {
             throw new IllegalArgumentException("Invalid pointer capture mode " + mode);
         }
-        if (mode == View.POINTER_CAPTURE_MODE_RELATIVE
-                && isAutoPointerTargetUid(Binder.getCallingUid())) {
-            maybeScheduleAutoPointerModeSwitch();
+        final int callingUid = Binder.getCallingUid();
+        if (SystemProperties.getBoolean("persist.openfde.todesk_input_probe", false)) {
+            Slog.i("fde_input_probe", "requestPointerCapture: pid=" + Binder.getCallingPid()
+                    + " uid=" + callingUid + " mode=" + mode);
+        }
+        final boolean targetUid = isAutoPointerTargetUid(callingUid);
+        boolean newSession = false;
+        synchronized (mAutoPointerLock) {
+            if (targetUid && mode != View.POINTER_CAPTURE_MODE_UNCAPTURED) {
+                final boolean sameToken = inputChannelToken.equals(mAutoPointerCapturedToken);
+                if (mTempUncaptureActive && sameToken) {
+                    // Same window trying to grab the pointer back. Cancel any pending
+                    // session-end cleanup and keep the local cursor available.
+                    cancelTempUncaptureClearLocked();
+                    Slog.d("fde_mouse_probe",
+                            "auto-pointer: suppress capture request while temp-uncaptured");
+                    return;
+                }
+                if (mTempUncaptureActive) {
+                    // A different window token means the app started a new session.
+                    // Leave temp-uncapture mode so the new capture can be established.
+                    Slog.d("fde_mouse_probe",
+                            "auto-pointer: new capture token while temp-uncaptured,"
+                                    + " leaving temp mode");
+                    cancelTempUncaptureClearLocked();
+                    mTempUncaptureActive = false;
+                    newSession = true;
+                }
+                mAutoPointerCapturedToken = inputChannelToken;
+                mAutoPointerCapturedMode = mode;
+            }
+            if (targetUid && mode == View.POINTER_CAPTURE_MODE_UNCAPTURED) {
+                cancelAutoPointerPendingLocked();
+                if (mTempUncaptureActive
+                        && inputChannelToken.equals(mAutoPointerCapturedToken)) {
+                    // The app itself released capture (e.g. remote session ended).
+                    // Delay cleanup so an immediate re-grab of the same window is still
+                    // suppressed.
+                    scheduleTempUncaptureClearLocked(inputChannelToken);
+                } else if (!mTempUncaptureActive) {
+                    mAutoPointerCapturedToken = null;
+                    mAutoPointerCapturedMode = View.POINTER_CAPTURE_MODE_UNCAPTURED;
+                }
+            }
+        }
+        if (mode == View.POINTER_CAPTURE_MODE_RELATIVE && targetUid
+                && (!mTempUncaptureActive || newSession)) {
+            noteAutoPointerCaptureRequest(
+                    inputChannelToken, callingUid, newSession /*allowDuringCooldown*/);
         }
 
         mNative.requestPointerCapture(inputChannelToken, mode);
+        if (targetUid && mode != View.POINTER_CAPTURE_MODE_UNCAPTURED) {
+            maybeShowFirstCaptureHint();
+        }
     }
 
     // --- FDE: automatic pointer-mode switch for remote-control apps -----------------
@@ -1461,9 +1529,12 @@ public class InputManagerService extends IInputManager.Stub
     // which rewrites the sole pointer device's source from SOURCE_MOUSE (0x2002) to
     // SOURCE_MOUSE_RELATIVE (0x20004), and only then enumerate input devices. The manual
     // workaround is to leave and re-enter the remote session (which re-runs the app's mouse
-    // detection) and then move the mouse. This reproduces that sequence automatically:
-    // a windowless activity cycles the app's Activity focus invisibly, then relative mouse
-    // motion is injected through the wayland pointer pipe (EventHub layer).
+    // detection) and then move the mouse. A capture request alone is not enough: the app may
+    // request it before a successful connection. The sequence is confirmed when the target
+    // uid queries the RELATIVE pointer device, then a windowless activity cycles focus and
+    // relative mouse motion is injected through the wayland pointer pipe (EventHub layer).
+    // A global hotkey can temporarily release capture so the user can operate the app's
+    // floating UI with the local cursor.
     //
     // Mechanism names are generic; target packages are configurable.
     private static final String AUTO_POINTER_PACKAGES_DEFAULT = "youqu.android.todesk";
@@ -1473,6 +1544,69 @@ public class InputManagerService extends IInputManager.Stub
     private int[] mAutoPointerTargetUids = new int[0];
     private volatile boolean mAutoPointerInFlight = false;
     private volatile long mAutoPointerLastRunMs = 0L;
+    private volatile int mAutoPointerGeneration = 0;
+    private IBinder mAutoPointerCapturedToken;
+    private int mAutoPointerCapturedMode = View.POINTER_CAPTURE_MODE_UNCAPTURED;
+    private volatile boolean mTempUncaptureActive = false;
+    private Runnable mTempUncaptureClearRunnable;
+    private boolean mUncaptureChordActive = false;
+    private boolean mPointerCaptureHintShown = false;
+    private long mLastCaptureHintAtMs = 0L;
+    private IBinder mAutoPointerPendingToken;
+    private int mAutoPointerPendingUid = -1;
+    private long mAutoPointerPendingAtMs = 0L;
+    private boolean mAutoPointerPendingForce;
+    private Runnable mAutoPointerPendingTimeout;
+
+    private void maybeShowFirstCaptureHint() {
+        synchronized (mAutoPointerLock) {
+            if (mPointerCaptureHintShown) {
+                return;
+            }
+            mPointerCaptureHintShown = true;
+        }
+        showPointerCaptureHint("first-capture", true /*force*/);
+    }
+
+    private void showPointerCaptureHint(String reason, boolean force) {
+        if (!SystemProperties.getBoolean("persist.openfde.auto_pointer_hint_enabled", true)) {
+            return;
+        }
+        final long throttleMs = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_hint_throttle_ms", 10000L);
+        final long now = SystemClock.elapsedRealtime();
+        synchronized (mAutoPointerLock) {
+            if (!force && throttleMs > 0 && now - mLastCaptureHintAtMs < throttleMs) {
+                return;
+            }
+            mLastCaptureHintAtMs = now;
+        }
+        final int hintResId;
+        switch (reason) {
+            case "temp-release":
+                hintResId = R.string.auto_pointer_capture_released_hint;
+                break;
+            case "temp-click":
+                hintResId = R.string.auto_pointer_capture_restore_hint;
+                break;
+            default:
+                hintResId = R.string.auto_pointer_uncapture_hint;
+                break;
+        }
+        mHandler.post(() -> {
+            final long ident = Binder.clearCallingIdentity();
+            try {
+                Slog.d("fde_mouse_probe", "auto-pointer: showing capture hint reason=" + reason);
+                Toast.makeText(mContext, UiThread.get().getLooper(),
+                        mContext.getString(hintResId),
+                        Toast.LENGTH_LONG).show();
+            } catch (Throwable t) {
+                Slog.w("fde_mouse_probe", "auto-pointer: failed to show capture hint", t);
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+        });
+    }
 
     private boolean isAutoPointerTargetUid(int uid) {
         final String packages = SystemProperties.get(
@@ -1518,31 +1652,44 @@ public class InputManagerService extends IInputManager.Stub
     }
 
     private void maybeScheduleAutoPointerModeSwitch() {
+        maybeScheduleAutoPointerModeSwitch(false /*ignoreCooldown*/, -1L /*delayOverrideMs*/);
+    }
+
+    private void maybeScheduleAutoPointerModeSwitch(boolean ignoreCooldown) {
+        maybeScheduleAutoPointerModeSwitch(ignoreCooldown, -1L /*delayOverrideMs*/);
+    }
+
+    private void maybeScheduleAutoPointerModeSwitch(boolean ignoreCooldown, long delayOverrideMs) {
+        final int generation;
         // Atomic check-and-set: requestPointerCapture arrives on the binder thread pool,
         // and two threads must not both schedule the recovery sequence.
         synchronized (mAutoPointerLock) {
-            if (mAutoPointerInFlight) {
+            if (mAutoPointerInFlight && !ignoreCooldown) {
                 return;
             }
             final long now = SystemClock.elapsedRealtime();
-            if (now - mAutoPointerLastRunMs < AUTO_POINTER_COOLDOWN_MS) {
+            if (!ignoreCooldown
+                    && now - mAutoPointerLastRunMs < AUTO_POINTER_COOLDOWN_MS) {
                 return;
             }
+            // A forced restart invalidates callbacks from the previous sequence.
             mAutoPointerInFlight = true;
             mAutoPointerLastRunMs = now;
+            generation = ++mAutoPointerGeneration;
         }
 
-        final long d1 = SystemProperties.getLong("persist.openfde.auto_pointer_delay_ms", 5000L);
+        final long d1 = delayOverrideMs >= 0 ? delayOverrideMs
+                : SystemProperties.getLong("persist.openfde.auto_pointer_delay_ms", 5000L);
         final long settleMs = SystemProperties.getLong(
                 "persist.openfde.auto_pointer_focus_settle_ms", 80L);
         final long firstMoveGap = SystemProperties.getLong(
                 "persist.openfde.auto_pointer_first_move_gap_ms", 80L);
-        Slog.i("fde_mouse_probe", "auto-pointer: schedule focus cycle + mouse move"
+        Slog.d("fde_mouse_probe", "auto-pointer: schedule focus cycle + mouse move"
                 + " delay=" + d1 + " settle=" + settleMs + " firstMoveGap=" + firstMoveGap);
 
         // Cycle the app's Activity focus through a windowless SystemUI activity. The app
         // pauses and resumes invisibly, which makes it re-run its input-device detection.
-        mHandler.postDelayed(this::startFocusCycleActivity, d1);
+        mHandler.postDelayed(autoPointerGuarded(generation, this::startFocusCycleActivity), d1);
         // Staggered rounds of injected mouse motion, to cover the whole detection
         // window between "focus restored / session re-entered" and "capture requested again".
         // The window is short and its exact timing varies, so use several closely-spaced
@@ -1553,10 +1700,125 @@ public class InputManagerService extends IInputManager.Stub
                 "persist.openfde.auto_pointer_move_round_gap_ms", 100L);
         final long firstMoveAt = d1 + settleMs + firstMoveGap;
         for (int i = 0; i < rounds; i++) {
-            mHandler.postDelayed(this::injectRelativeMouseMotion, firstMoveAt + i * roundGap);
+            mHandler.postDelayed(
+                    autoPointerGuarded(generation, this::injectRelativeMouseMotion),
+                    firstMoveAt + i * roundGap);
         }
-        mHandler.postDelayed(() -> mAutoPointerInFlight = false,
+        mHandler.postDelayed(autoPointerGuarded(generation,
+                () -> mAutoPointerInFlight = false),
                 firstMoveAt + rounds * roundGap + 500L + 1000L);
+    }
+
+    private Runnable autoPointerGuarded(int generation, Runnable action) {
+        return () -> {
+            if (generation == mAutoPointerGeneration) {
+                action.run();
+            }
+        };
+    }
+
+    private void cancelAutoPointerPendingLocked() {
+        if (mAutoPointerPendingTimeout != null) {
+            mHandler.removeCallbacks(mAutoPointerPendingTimeout);
+            mAutoPointerPendingTimeout = null;
+        }
+        mAutoPointerPendingToken = null;
+        mAutoPointerPendingUid = -1;
+        mAutoPointerPendingAtMs = 0L;
+        mAutoPointerPendingForce = false;
+    }
+
+    private void noteAutoPointerCaptureRequest(
+            IBinder token, int uid, boolean allowDuringCooldown) {
+        if (!SystemProperties.getBoolean(
+                "persist.openfde.auto_pointer_confirm_enabled", true)) {
+            maybeScheduleAutoPointerModeSwitch(allowDuringCooldown);
+            return;
+        }
+        final long timeoutMs = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_confirm_timeout_ms", 10_000L);
+        final long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : 10_000L;
+        synchronized (mAutoPointerLock) {
+            final long now = SystemClock.elapsedRealtime();
+            if (!allowDuringCooldown
+                    && (mAutoPointerInFlight
+                            || now - mAutoPointerLastRunMs < AUTO_POINTER_COOLDOWN_MS)) {
+                Slog.d("fde_mouse_probe", "auto-pointer: capture request ignored during"
+                        + " auto-pointer cooldown/in-flight");
+                return;
+            }
+            cancelAutoPointerPendingLocked();
+            mAutoPointerPendingToken = token;
+            mAutoPointerPendingUid = uid;
+            mAutoPointerPendingAtMs = now;
+            mAutoPointerPendingForce = allowDuringCooldown;
+            mAutoPointerPendingTimeout = () -> {
+                synchronized (mAutoPointerLock) {
+                    if (mAutoPointerPendingToken == token
+                            && mAutoPointerPendingUid == uid) {
+                        Slog.d("fde_mouse_probe", "auto-pointer: device confirmation timeout;"
+                                + " skip focus cycle");
+                        cancelAutoPointerPendingLocked();
+                    }
+                }
+            };
+            mHandler.postDelayed(mAutoPointerPendingTimeout, effectiveTimeoutMs);
+        }
+        Slog.d("fde_mouse_probe", "auto-pointer: capture request from target uid,"
+                + " waiting for device confirmation timeout=" + effectiveTimeoutMs);
+    }
+
+    private int consumeAutoPointerPending(int uid) {
+        synchronized (mAutoPointerLock) {
+            if (mAutoPointerPendingToken == null || mAutoPointerPendingUid != uid) {
+                return -1;
+            }
+            final long timeoutMs = SystemProperties.getLong(
+                    "persist.openfde.auto_pointer_confirm_timeout_ms", 10_000L);
+            final long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : 10_000L;
+            if (SystemClock.elapsedRealtime() - mAutoPointerPendingAtMs > effectiveTimeoutMs) {
+                cancelAutoPointerPendingLocked();
+                return -1;
+            }
+            final boolean force = mAutoPointerPendingForce;
+            cancelAutoPointerPendingLocked();
+            return force ? 1 : 0;
+        }
+    }
+
+    private void scheduleConfirmedAutoPointerModeSwitch(boolean force) {
+        final long delay = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_confirmed_delay_ms", 4000L);
+        final long effectiveDelay = delay >= 0 ? delay : 0L;
+        Slog.d("fde_mouse_probe", "auto-pointer: device confirmation from target uid,"
+                + " schedule confirmed focus cycle + mouse move delay=" + effectiveDelay);
+        maybeScheduleAutoPointerModeSwitch(force, effectiveDelay);
+    }
+
+    private void cancelTempUncaptureClearLocked() {
+        if (mTempUncaptureClearRunnable != null) {
+            mHandler.removeCallbacks(mTempUncaptureClearRunnable);
+            mTempUncaptureClearRunnable = null;
+        }
+    }
+
+    private void scheduleTempUncaptureClearLocked(IBinder token) {
+        cancelTempUncaptureClearLocked();
+        final long graceMs = SystemProperties.getLong(
+                "persist.openfde.uncapture_session_end_grace_ms", 1500L);
+        mTempUncaptureClearRunnable = () -> {
+            synchronized (mAutoPointerLock) {
+                if (mTempUncaptureActive && token.equals(mAutoPointerCapturedToken)) {
+                    Slog.d("fde_mouse_probe", "auto-pointer: app released capture,"
+                            + " leaving temp mode");
+                    mTempUncaptureActive = false;
+                    mAutoPointerCapturedToken = null;
+                    mAutoPointerCapturedMode = View.POINTER_CAPTURE_MODE_UNCAPTURED;
+                }
+                mTempUncaptureClearRunnable = null;
+            }
+        };
+        mHandler.postDelayed(mTempUncaptureClearRunnable, graceMs);
     }
 
     private void startFocusCycleActivity() {
@@ -1567,7 +1829,7 @@ public class InputManagerService extends IInputManager.Stub
         final long token = Binder.clearCallingIdentity();
         try {
             mContext.startActivityAsUser(intent, UserHandle.CURRENT);
-            Slog.i("fde_mouse_probe", "auto-pointer: started focus-cycle activity");
+            Slog.d("fde_mouse_probe", "auto-pointer: started focus-cycle activity");
         } catch (Exception e) {
             Slog.w("fde_mouse_probe", "auto-pointer: failed to start focus-cycle activity", e);
         } finally {
@@ -1580,8 +1842,174 @@ public class InputManagerService extends IInputManager.Stub
         // produces a mouse event indistinguishable from host X11/wayland pointer motion:
         // real device id, real source, real coordinate pipeline.
         mNative.injectPointerMotion(8 /*steps*/, 3 /*dx*/, 2 /*dy*/);
-        Slog.i("fde_mouse_probe", "auto-pointer: injected pointer motion via EventHub"
+        Slog.d("fde_mouse_probe", "auto-pointer: injected pointer motion via EventHub"
                 + " (steps=8 dx=3 dy=2)");
+    }
+
+    private void schedulePostRestoreMouseMotion() {
+        final long settleMs = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_focus_settle_ms", 80L);
+        final long firstMoveGap = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_first_move_gap_ms", 80L);
+        final int rounds = SystemProperties.getInt(
+                "persist.openfde.auto_pointer_move_rounds", 8);
+        final long roundGap = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_move_round_gap_ms", 100L);
+        final long firstMoveAt = settleMs + firstMoveGap;
+        Slog.d("fde_mouse_probe", "auto-pointer: schedule post-restore mouse motion"
+                + " rounds=" + rounds + " firstAt=" + firstMoveAt + " gap=" + roundGap);
+        for (int i = 0; i < rounds; i++) {
+            mHandler.postDelayed(this::injectRelativeMouseMotion, firstMoveAt + i * roundGap);
+        }
+    }
+
+    private static boolean isUncaptureModifierKey(int keyCode) {
+        return keyCode == KeyEvent.KEYCODE_CTRL_LEFT
+                || keyCode == KeyEvent.KEYCODE_CTRL_RIGHT
+                || keyCode == KeyEvent.KEYCODE_ALT_LEFT
+                || keyCode == KeyEvent.KEYCODE_ALT_RIGHT;
+    }
+
+    private static boolean hasCtrlAltModifiers(int metaState) {
+        return KeyEvent.metaStateHasModifiers(metaState,
+                KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON);
+    }
+
+    private void maybeHandleUncaptureHotkey(KeyEvent event) {
+        final int action = event.getAction();
+        if (action != KeyEvent.ACTION_DOWN) {
+            if (isUncaptureModifierKey(event.getKeyCode())) {
+                synchronized (mAutoPointerLock) {
+                    mUncaptureChordActive = false;
+                }
+            }
+            return;
+        }
+        if (event.getRepeatCount() != 0
+                || !isUncaptureModifierKey(event.getKeyCode())
+                || !hasCtrlAltModifiers(event.getMetaState())) {
+            return;
+        }
+        synchronized (mAutoPointerLock) {
+            if (mUncaptureChordActive) {
+                return;
+            }
+            mUncaptureChordActive = true;
+        }
+        Slog.d("fde_mouse_probe", "auto-pointer: Ctrl+Alt chord detected");
+        toggleTempPointerCapture();
+    }
+
+    private void toggleTempPointerCapture() {
+        final IBinder token;
+        final int mode;
+        final boolean release;
+        synchronized (mAutoPointerLock) {
+            cancelAutoPointerPendingLocked();
+            if (mAutoPointerCapturedToken == null && !mTempUncaptureActive) {
+                Slog.d("fde_mouse_probe", "auto-pointer: no captured token to toggle");
+                return;
+            }
+            cancelTempUncaptureClearLocked();
+            release = !mTempUncaptureActive;
+            // Set the suppression flag before releasing, so an immediate re-request from
+            // the app cannot grab the pointer back.
+            mTempUncaptureActive = release;
+            token = mAutoPointerCapturedToken;
+            mode = mAutoPointerCapturedMode;
+        }
+        if (token == null) {
+            return;
+        }
+        if (release) {
+            Slog.d("fde_mouse_probe", "auto-pointer: temp release capture");
+            mNative.requestPointerCapture(token, View.POINTER_CAPTURE_MODE_UNCAPTURED);
+            showPointerCaptureHint("temp-release", true /*force*/);
+            scheduleTempCaptureRestore(token, mode);
+        } else {
+            Slog.d("fde_mouse_probe", "auto-pointer: restore capture mode=" + mode);
+            restorePointerCapture(token, mode);
+        }
+    }
+
+    private void scheduleTempCaptureRestore(IBinder token, int mode) {
+        final long timeoutMs = SystemProperties.getLong(
+                "persist.openfde.uncapture_timeout_ms", 0L);
+        if (timeoutMs <= 0 || mode == View.POINTER_CAPTURE_MODE_UNCAPTURED) {
+            return;
+        }
+        mHandler.postDelayed(() -> {
+            synchronized (mAutoPointerLock) {
+                if (!mTempUncaptureActive) {
+                    return;
+                }
+                mTempUncaptureActive = false;
+            }
+            Slog.d("fde_mouse_probe", "auto-pointer: auto restore capture after timeout");
+            restorePointerCapture(token, mode);
+        }, timeoutMs);
+    }
+
+    private void restorePointerCapture(IBinder token, int mode) {
+        if (token == null || mode == View.POINTER_CAPTURE_MODE_UNCAPTURED) {
+            return;
+        }
+        final long settleMs = SystemProperties.getLong(
+                "persist.openfde.auto_pointer_focus_settle_ms", 80L);
+        final WindowManagerInternal wmi =
+                LocalServices.getService(WindowManagerInternal.class);
+        final IBinder windowToken = wmi != null
+                ? wmi.getTargetWindowTokenFromInputToken(token) : null;
+        if (windowToken == null) {
+            Slog.w("fde_mouse_probe", "auto-pointer: cannot map captured token to window;"
+                    + " wait for a fresh capture request");
+            synchronized (mAutoPointerLock) {
+                if (mAutoPointerCapturedToken == token) {
+                    mAutoPointerCapturedToken = null;
+                    mAutoPointerCapturedMode = View.POINTER_CAPTURE_MODE_UNCAPTURED;
+                }
+                mTempUncaptureActive = false;
+            }
+            return;
+        }
+        mHandler.post(() -> {
+            final long ident = Binder.clearCallingIdentity();
+            try {
+                wmi.requestWindowFocus(windowToken);
+            } catch (Exception e) {
+                Slog.w("fde_mouse_probe", "auto-pointer: failed to restore focus", e);
+            } finally {
+                Binder.restoreCallingIdentity(ident);
+            }
+            mHandler.postDelayed(() -> {
+                final long ident2 = Binder.clearCallingIdentity();
+                boolean focused = false;
+                try {
+                    focused = windowToken.equals(wmi.getFocusedWindowToken());
+                } catch (Exception e) {
+                    Slog.w("fde_mouse_probe", "auto-pointer: failed to check focus", e);
+                } finally {
+                    Binder.restoreCallingIdentity(ident2);
+                }
+                if (!focused) {
+                    Slog.d("fde_mouse_probe", "auto-pointer: saved window is not focused;"
+                            + " wait for a fresh capture request");
+                    synchronized (mAutoPointerLock) {
+                        if (mAutoPointerCapturedToken == token) {
+                            mAutoPointerCapturedToken = null;
+                            mAutoPointerCapturedMode = View.POINTER_CAPTURE_MODE_UNCAPTURED;
+                        }
+                        mTempUncaptureActive = false;
+                    }
+                    return;
+                }
+                requestPointerCapture(token, mode);
+                // Same-session restore: only re-establish capture and give ToDesk a few
+                // pointer moves. The full focus cycle is reserved for a new session, where
+                // the pointer-device detection actually needs to be re-run.
+                schedulePostRestoreMouseMotion();
+            }, settleMs);
+        });
     }
 
     public void setInputDispatchMode(boolean enabled, boolean frozen) {
@@ -3001,6 +3429,9 @@ public class InputManagerService extends IInputManager.Stub
                 mFocusEventDebugView.reportKeyEvent(event);
             }
         }
+        // Observe Ctrl+Alt only; do not consume the event. Existing gestures, policy and
+        // the focused app must still receive it, so Ctrl+Alt-based shortcuts keep working.
+        maybeHandleUncaptureHotkey(event);
         if (mKeyGestureController.interceptKeyBeforeQueueing(event, policyFlags)) {
             // If key gesture gets triggered, we send the event to policy with KEY_GESTURE flag
             // indicating, the event is used in triggering a key gesture. We can't block event
@@ -3177,7 +3608,63 @@ public class InputManagerService extends IInputManager.Stub
     // Native callback.
     @SuppressWarnings("unused")
     private void onPointerDownOutsideFocus(IBinder touchedToken) {
+        if (mTempUncaptureActive && isCaptureWindowFocused()) {
+            // While the pointer capture is temporarily released and the user is still on
+            // the target app, remind them how to get back. Suppressed once focus has moved
+            // to another app. Throttled by showPointerCaptureHint() to avoid toast spam.
+            showPointerCaptureHint("temp-click", false /*force*/);
+        }
         mWindowManagerCallbacks.onPointerDownOutsideFocus(touchedToken);
+    }
+
+    /**
+     * Whether focus is still on the app that owns the captured window. Used to avoid
+     * showing the capture hint while the user is interacting with a different app during
+     * a temporary uncapture. Falls back to "true" when the information is unavailable so
+     * the original hint behavior is preserved in unexpected states.
+     */
+    private boolean isCaptureWindowFocused() {
+        final IBinder capturedToken;
+        synchronized (mAutoPointerLock) {
+            capturedToken = mAutoPointerCapturedToken;
+        }
+        final WindowManagerInternal wmi =
+                LocalServices.getService(WindowManagerInternal.class);
+        if (wmi == null) {
+            return true;
+        }
+        final long ident = Binder.clearCallingIdentity();
+        try {
+            final IBinder focusedToken = wmi.getFocusedWindowToken();
+            if (focusedToken == null) {
+                return true;
+            }
+            if (capturedToken != null) {
+                final IBinder capturedWindow =
+                        wmi.getTargetWindowTokenFromInputToken(capturedToken);
+                if (capturedWindow != null && capturedWindow.equals(focusedToken)) {
+                    return true;
+                }
+            }
+            final String focusedName = wmi.getWindowName(focusedToken);
+            if (focusedName == null) {
+                return true;
+            }
+            final String packages = SystemProperties.get(
+                    "persist.openfde.auto_pointer_packages", AUTO_POINTER_PACKAGES_DEFAULT);
+            for (String name : packages.split(",")) {
+                final String pkg = name.trim();
+                if (!pkg.isEmpty() && focusedName.contains(pkg)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            Slog.w("fde_mouse_probe", "auto-pointer: failed to check focused window", t);
+            return true;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
     }
 
     // Native callback.

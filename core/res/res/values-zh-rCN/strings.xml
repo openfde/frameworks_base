@@ -955,6 +955,9 @@
     <string name="policylab_disableKeyguardFeatures" msgid="5071855750149949741">"停用部分屏锁功能"</string>
     <string name="policydesc_disableKeyguardFeatures" msgid="6641673177041195957">"禁止使用部分屏锁功能。"</string>
     <string name="exit_toast_on_long_press_escape" msgid="2983932499112557277">"长按 Esc 键即可关闭此应用"</string>
+    <string name="auto_pointer_uncapture_hint">"已进入鼠标捕获，同时按 Ctrl+Alt 可释放鼠标捕获。"</string>
+    <string name="auto_pointer_capture_released_hint">"已释放鼠标捕获，同时按 Ctrl+Alt 可恢复鼠标捕获。"</string>
+    <string name="auto_pointer_capture_restore_hint">"按 Ctrl+Alt 进入鼠标捕获，获得完整操作体验。"</string>
   <string-array name="phoneTypes">
     <item msgid="8996339953292723951">"住宅"</item>
     <item msgid="7740243458912727194">"手机"</item>
