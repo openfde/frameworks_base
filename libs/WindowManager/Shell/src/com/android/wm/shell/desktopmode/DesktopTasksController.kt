@@ -955,7 +955,6 @@ class DesktopTasksController(
         displayId: Int,
         transitionSource: DesktopModeTransitionSource,
     ) {
-        snapController.removeTaskIfTiled(displayId, task.taskId)
         moveToFullscreenWithAnimation(task, task.positionInParent, transitionSource)
     }
 
@@ -3503,7 +3502,6 @@ class DesktopTasksController(
                     null
                 }
         taskInfo?.let { task ->
-            snapController.removeTaskIfTiled(task.displayId, taskId)
             moveToFullscreenWithAnimation(
                 task,
                 task.positionInParent,
@@ -3550,6 +3548,22 @@ class DesktopTasksController(
         dragToDesktopTransitionHandler.cancelDragToDesktopTransition(cancelState)
     }
 
+    /** Split is showing, or the user turned parallel world on and the next page will split. */
+    private fun isParallelWorldActive(task: TaskInfo): Boolean {
+        return task.magicWindowType == TaskInfo.MAGIC_WINDOW_TYPE_IN_PARALLEL ||
+            task.magicWindowEnabled
+    }
+
+    private fun showFullscreenBlockedByParallelWorld(displayId: Int) {
+        val displayContext = displayController.getDisplayContext(displayId) ?: context
+        Toast.makeText(
+                displayContext,
+                R.string.fullscreen_blocked_by_parallel_world,
+                Toast.LENGTH_SHORT,
+            )
+            .show()
+    }
+
     private fun moveToFullscreenWithAnimation(
         task: TaskInfo,
         position: Point,
@@ -3574,6 +3588,18 @@ class DesktopTasksController(
             remoteTransition,
             forceDefaultTransition,
         )
+        if (isParallelWorldActive(task)) {
+            // Parallel world and fullscreen cannot be on together. Keep the split and tell the
+            // user to leave it first. The menu and the keyboard shortcut come through here;
+            // a drag that would enter fullscreen is rejected before this call.
+            logW(
+                "moveToFullscreen blocked: taskId=%d is in parallel world",
+                task.taskId,
+            )
+            showFullscreenBlockedByParallelWorld(displayId)
+            return
+        }
+        snapController.removeTaskIfTiled(displayId, task.taskId)
         val wct = WindowContainerTransaction()
 
         // When a task is background, update wct to start task.
@@ -8076,6 +8102,19 @@ class DesktopTasksController(
                     rootTaskDisplayAreaOrganizer.isDisplayDesktopFirst(motionEvent.displayId)
                 if (shouldMaximizeWhenDragToTopEdge) {
                     dragToMaximizeDesktopTask(taskInfo, taskSurface, currentDragBounds, motionEvent)
+                } else if (isParallelWorldActive(taskInfo)) {
+                    // The drop would enter fullscreen. Put the window back and keep the split.
+                    showFullscreenBlockedByParallelWorld(taskInfo.displayId)
+                    val t = transactionPool.acquire()
+                    t.setPosition(
+                        taskSurface,
+                        dragStartBounds.left.toFloat(),
+                        dragStartBounds.top.toFloat(),
+                    )
+                    t.apply()
+                    transactionPool.release(t)
+                    releaseVisualIndicator()
+                    return true
                 } else {
                     desktopModeUiEventLogger.log(
                         taskInfo,
