@@ -29,6 +29,7 @@ import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.TaskInfo
 import android.app.WindowConfiguration.ACTIVITY_TYPE_HOME
+import android.app.WindowConfiguration.ACTIVITY_TYPE_RECENTS
 import android.app.WindowConfiguration.ACTIVITY_TYPE_STANDARD
 import android.app.WindowConfiguration.WINDOWING_MODE_FREEFORM
 import android.app.WindowConfiguration.WINDOWING_MODE_FULLSCREEN
@@ -365,22 +366,42 @@ class DesktopTasksController(
                 finishTransaction: SurfaceControl.Transaction,
                 finishCallback: TransitionFinishCallback,
             ): Boolean {
-                // Explicitly hide every closing / non-selected desk and task in both start and
-                // finish transactions so the outgoing desk can never bleed onto the incoming desk.
+                // Explicitly hide every closing / non-selected desk and task without leaving
+                // alpha=0 in finishTransaction (WM Core auto-shows hidden tasks when they become
+                // visible again, but never resets an externally set alpha=0 back to 1).
+                // Never hide Home (root or leaf), Recents, or Wallpaper tasks — hiding the leaf
+                // Home task with alpha=0 permanently makes QuickstepLauncher NOT_VISIBLE to
+                // InputDispatcher and causes No Focused Window ANRs.
                 for (change in info.changes) {
-                    val tid = change.taskInfo?.taskId ?: continue
+                    val taskInfo = change.taskInfo ?: continue
+                    val tid = taskInfo.taskId
+                    val leash = change.leash
+                    if (!leash.isValid) continue
+                    val isHomeTask =
+                        (overviewHomeTaskId != INVALID_TASK_ID &&
+                            (tid == overviewHomeTaskId ||
+                                taskInfo.parentTaskId == overviewHomeTaskId)) ||
+                            taskInfo.activityType == ACTIVITY_TYPE_HOME
+                    if (isHomeTask) {
+                        startTransaction.setAlpha(leash, 1f)
+                        finishTransaction.setAlpha(leash, 1f)
+                        continue
+                    }
                     if (
-                        tid != overviewHomeTaskId &&
-                            tid != overviewPreviewedItemId &&
-                            tid !in overviewPresentedTargets.keys
+                        taskInfo.activityType == ACTIVITY_TYPE_RECENTS ||
+                            DesktopWallpaperActivity.isWallpaperTask(taskInfo)
                     ) {
-                        val leash = change.leash
-                        if (leash.isValid) {
-                            startTransaction.setAlpha(leash, 0f)
-                            startTransaction.hide(leash)
-                            finishTransaction.setAlpha(leash, 0f)
-                            finishTransaction.hide(leash)
-                        }
+                        continue
+                    }
+                    val isSelectedOrPresented =
+                        (overviewPreviewedItemId != INVALID_TASK_ID &&
+                            (tid == overviewPreviewedItemId ||
+                                taskInfo.parentTaskId == overviewPreviewedItemId)) ||
+                            tid in overviewPresentedTargets.keys
+                    if (!isSelectedOrPresented) {
+                        startTransaction.hide(leash)
+                        finishTransaction.hide(leash)
+                        finishTransaction.setAlpha(leash, 1f)
                     }
                 }
                 applyOverviewTransformsToTransaction(startTransaction)
@@ -2009,6 +2030,15 @@ class DesktopTasksController(
      * surfaces beneath Launcher keep rendering, and returns the unified ordered state.
      */
     fun enterOverviewSession(displayId: Int): OverviewStateSnapshot {
+        if (
+            DesktopOverviewPresentation.isOverviewSessionActive ||
+                overviewPresentedTargets.isNotEmpty() ||
+                overviewHiddenTokens.isNotEmpty() ||
+                overviewHomeForceTranslucentToken != null
+        ) {
+            Log.w(TAG, "enterOverviewSession: cleaning up stale overview session display=$displayId")
+            cancelOverviewSession(displayId)
+        }
         val userId = shellController.currentUserId
         val repository = userRepositories.getProfile(userId)
         val runningTasks = queryRunningTasks(displayId)
@@ -2259,13 +2289,13 @@ class DesktopTasksController(
         val previousItemId = overviewPreviewedItemId
 
         // When switching to a different desk/fullscreen item, immediately hide the outgoing desk
-        // root and keep restored outgoing windows invisible (alpha=0 + hidden) BEFORE starting the
-        // TRANSIT_CHANGE swap so the old desk can never flash full-size on top of the new desk.
+        // root and keep restored outgoing windows hidden BEFORE starting the TRANSIT_CHANGE swap
+        // so the old desk can never flash full-size on top of the new desk. Use hide() without
+        // leaving persistent alpha=0f so WM Core can always show() them cleanly on later reuse.
         if (itemChanged && previousItemId != INVALID_TASK_ID) {
             val hideOutTx = SurfaceControl.Transaction()
             val prevLeash = shellTaskOrganizer.getTaskLeash(previousItemId)
             if (prevLeash != null && prevLeash.isValid) {
-                hideOutTx.setAlpha(prevLeash, 0f)
                 hideOutTx.hide(prevLeash)
                 overviewSwitchHiddenTaskIds.add(previousItemId)
             }
@@ -2626,6 +2656,21 @@ class DesktopTasksController(
         Log.i(TAG, "cancelOverviewSession cleaned up display=$displayId")
     }
 
+    /** Called from [RecentsOverviewBinder] when the Launcher client process dies unexpectedly. */
+    fun onOverviewClientDied(displayId: Int) {
+        mainExecutor.execute {
+            if (
+                DesktopOverviewPresentation.isOverviewSessionActive ||
+                    overviewPresentedTargets.isNotEmpty() ||
+                    overviewHiddenTokens.isNotEmpty() ||
+                    overviewHomeForceTranslucentToken != null
+            ) {
+                Log.w(TAG, "onOverviewClientDied: tearing down stale overview session display=$displayId")
+                cancelOverviewSession(displayId)
+            }
+        }
+    }
+
     /**
      * Legacy single-task entry point kept compatible with older callers.
      */
@@ -2797,12 +2842,11 @@ class DesktopTasksController(
         val restoreX = task?.positionInParent?.x ?: originPos?.x ?: source?.left ?: 0
         val restoreY = task?.positionInParent?.y ?: originPos?.y ?: source?.top ?: 0
         val transaction = SurfaceControl.Transaction()
+        transaction.setAlpha(leash, 1f)
         if (hideForSwitch) {
-            transaction.setAlpha(leash, 0f)
             transaction.hide(leash)
             overviewSwitchHiddenTaskIds.add(taskId)
         } else {
-            transaction.setAlpha(leash, 1f)
             overviewSwitchHiddenTaskIds.remove(taskId)
         }
         transaction.setPosition(leash, restoreX.toFloat(), restoreY.toFloat())

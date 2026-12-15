@@ -1111,6 +1111,14 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
                 ProtoLog.v(ShellProtoLogGroup.WM_SHELL_RECENTS_TRANSITION,
                         "[%d] RecentsController.merge: TRANSIT_END_RECENTS_TRANSITION",
                         mInstanceId);
+                if (com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                        .isOverviewSessionActive()) {
+                    // Keep presented overview surfaces and elevated Home layer intact in the
+                    // bookend start transaction so consumeMerge's startT.apply() cannot flash
+                    // tasks back to desktop bounds or drop Home for 1 VSYNC.
+                    com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
+                            .applyToFinishTransaction(startT);
+                }
                 consumeMerge(info, startT, finishT, finishCallback);
                 return;
             } else if (mPendingFinishTransition != null) {
@@ -1900,11 +1908,13 @@ public class RecentsTransitionHandler implements Transitions.TransitionHandler,
             if (!returningToApp
                     && com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
                             .isOverviewSessionActive()) {
-                // Atomically apply Home translucency + non-selected desk hiding inside the finish
-                // WCT (before WM Core commits transition visibility) so non-source desks never
-                // wake up and the active source desk never moves to back / flickers hidden.
+                // Apply Home translucency + non-selected desk hiding via the bookend transition
+                // (TRANSIT_END_RECENTS_TRANSITION): manipulating window hierarchy/visibility
+                // directly inside finishTransition(wct) triggers Android 17 ActionChain
+                // "Trying to collect into a finished transition" errors.
                 com.android.wm.shell.desktopmode.DesktopOverviewPresentation.INSTANCE
                         .applyToFinishWct(wct);
+                requiresBookendTransition = true;
             }
 
             if (!wct.isEmpty()) {
