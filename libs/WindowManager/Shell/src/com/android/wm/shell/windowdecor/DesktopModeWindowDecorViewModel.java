@@ -71,6 +71,7 @@ import android.view.InsetsState;
 import android.view.MotionEvent;
 import android.view.SurfaceControl;
 import android.view.SurfaceControl.Transaction;
+import android.widget.Toast;
 import android.window.DesktopExperienceFlags;
 import android.window.DesktopModeFlags;
 import android.window.TaskSnapshot;
@@ -89,6 +90,7 @@ import com.android.internal.policy.DesktopModeCompatPolicy;
 import com.android.internal.protolog.ProtoLog;
 import com.android.internal.util.LatencyTracker;
 import com.android.window.flags.Flags;
+import com.android.wm.shell.R;
 import com.android.wm.shell.RootTaskDisplayAreaOrganizer;
 import com.android.wm.shell.ShellTaskOrganizer;
 import com.android.wm.shell.apptoweb.AppToWebGenericLinksParser;
@@ -2318,6 +2320,9 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
         public void onSetParallelWorldEnabled(int taskId, boolean enabled) {
             WdLog.logD(TAG, "Using DefaultWindowDecorationActions to set parallel world of task=%d"
                     + " to %b", taskId, enabled);
+            if (enabled && rejectParallelWorldIfFullscreen(taskId)) {
+                return;
+            }
             try {
                 ActivityTaskManager.getService().setParallelWorldEnabled(taskId, enabled);
             } catch (RemoteException e) {
@@ -2330,11 +2335,36 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
         public void onConfigureParallelWorldMain(int taskId) {
             WdLog.logD(TAG, "Using DefaultWindowDecorationActions to configure the parallel world"
                     + " main window of task=%d", taskId);
+            if (rejectParallelWorldIfFullscreen(taskId)) {
+                return;
+            }
             try {
                 ActivityTaskManager.getService().configureParallelWorldMain(taskId);
             } catch (RemoteException e) {
                 Log.e(TAG, "Failed to configure the parallel world of task=" + taskId, e);
             }
+        }
+
+        /**
+         * Parallel world and fullscreen cannot be on together. Turning the parallel world on
+         * while the task is fullscreen is refused here; turning it off is still allowed.
+         *
+         * @return {@code true} when the request was refused.
+         */
+        private boolean rejectParallelWorldIfFullscreen(int taskId) {
+            final WindowDecorationWrapper decoration =
+                    mViewModel.mWindowDecorByTaskId.get(taskId);
+            if (decoration == null) {
+                return false;
+            }
+            final RunningTaskInfo taskInfo = decoration.getTaskInfo();
+            if (taskInfo.getWindowingMode() != WINDOWING_MODE_FULLSCREEN
+                    || mViewModel.isTaskInSplitScreen(taskId)) {
+                return false;
+            }
+            Toast.makeText(mContext, R.string.parallel_world_blocked_by_fullscreen,
+                    Toast.LENGTH_SHORT).show();
+            return true;
         }
         // fde end
 

@@ -23,6 +23,7 @@ import android.animation.ValueAnimator
 import android.annotation.ColorInt
 import android.app.ActivityManager.RunningTaskInfo
 import android.app.TaskInfo
+import android.app.WindowConfiguration
 import android.content.Context
 import android.content.res.ColorStateList
 import android.content.res.Resources
@@ -773,10 +774,13 @@ class LayoutMenu(
                 }
                 // fde start MAGIC WINDOW -> parallel world
                 R.id.layout_menu_parallel_world_button -> {
-                    val isParallelWorldOn =
-                        taskInfo.magicWindowType == TaskInfo.MAGIC_WINDOW_TYPE_IN_PARALLEL
-                            || taskInfo.magicWindowEnabled
-                    if (!isParallelWorldOn
+                    if (isExclusiveFullscreen(taskInfo) && !isParallelWorldOn(taskInfo)) {
+                        // Fullscreen already occupies the display. Don't open the configure
+                        // dialog. The action refuses the enable and tells the user to leave
+                        // fullscreen first. Turning the parallel world off stays on the path
+                        // below and is still allowed.
+                        windowDecorationActions.onSetParallelWorldEnabled(taskInfo.taskId, true)
+                    } else if (!isParallelWorldOn(taskInfo)
                         && (taskInfo.magicWindowType == TaskInfo.MAGIC_WINDOW_TYPE_NONE
                             || taskInfo.magicWindowUserConfigured)) {
                         // The application is not configured by the device config: the user decides
@@ -786,7 +790,7 @@ class LayoutMenu(
                         configureParallelWorld = true
                     } else {
                         windowDecorationActions.onSetParallelWorldEnabled(
-                            taskInfo.taskId, !isParallelWorldOn)
+                            taskInfo.taskId, !isParallelWorldOn(taskInfo))
                     }
                 }
                 // fde end
@@ -803,6 +807,24 @@ class LayoutMenu(
         override fun onTouch(v: View, ev: MotionEvent): Boolean {
             lastInputMethod = getInputMethodFromMotionEvent(ev)
             return false
+        }
+
+        /**
+         * The parallel world is in use when the task is already split, or the user turned the
+         * feature on and it is waiting for the next page to split.
+         */
+        private fun isParallelWorldOn(taskInfo: RunningTaskInfo): Boolean {
+            return taskInfo.magicWindowType == TaskInfo.MAGIC_WINDOW_TYPE_IN_PARALLEL
+                || taskInfo.magicWindowEnabled
+        }
+
+        /**
+         * Fullscreen that occupies the display. A split-screen stage can still report
+         * [WindowConfiguration.WINDOWING_MODE_FULLSCREEN], and that is not this mode.
+         */
+        private fun isExclusiveFullscreen(taskInfo: RunningTaskInfo): Boolean {
+            return taskInfo.windowingMode == WindowConfiguration.WINDOWING_MODE_FULLSCREEN
+                && !splitScreenController.isTaskInSplitScreen(taskInfo.taskId)
         }
 
         /** Bind the menu views to the new [RunningTaskInfo] data. */
@@ -839,8 +861,7 @@ class LayoutMenu(
             // config it toggles the feature, for the others it offers to configure the current
             // page as the main window first.
             val parallelWorldType = taskInfo.magicWindowType
-            val isParallelWorldTask = parallelWorldType == TaskInfo.MAGIC_WINDOW_TYPE_IN_PARALLEL
-            val isParallelWorldOn = isParallelWorldTask || taskInfo.magicWindowEnabled
+            val parallelWorldOn = isParallelWorldOn(taskInfo)
             val isParallelWorldConfigured = parallelWorldType != TaskInfo.MAGIC_WINDOW_TYPE_NONE
             parallelWorldContainer.isVisible = true
             // The on/off state is conveyed by the label ("进入/退出平行视界"). Selection is
@@ -849,7 +870,7 @@ class LayoutMenu(
             parallelWorldButton.background = style.parallelWorldOption.drawable
             parallelWorldText.setText(
                 when {
-                    isParallelWorldOn -> R.string.parallel_world_exit_text
+                    parallelWorldOn -> R.string.parallel_world_exit_text
                     isParallelWorldConfigured -> R.string.parallel_world_enter_text
                     else -> R.string.parallel_world_enable_text
                 })

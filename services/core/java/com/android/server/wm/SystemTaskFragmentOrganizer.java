@@ -44,6 +44,7 @@ import android.text.TextUtils;
 import android.util.ArrayMap;
 import android.util.Slog;
 import android.util.SparseArray;
+import android.util.SparseBooleanArray;
 import android.view.SurfaceControl;
 import android.window.TaskFragmentCreationParams;
 import android.window.TaskFragmentInfo;
@@ -113,6 +114,8 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
     private final SparseArray<ActivityRecord> mSplittingActivities = new SparseArray<>();
     /** error callback token -> taskId of the pending split. */
     private final ArrayMap<IBinder, Integer> mErrorCallbackTokens = new ArrayMap<>();
+    /** taskId -> an exit posted because the task entered fullscreen, so it is not posted twice. */
+    private final SparseBooleanArray mPendingFullscreenExit = new SparseBooleanArray();
 
     public SystemTaskFragmentOrganizer(ActivityTaskManagerService atmService) {
         super(atmService.mH::post);
@@ -142,6 +145,12 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
     void startSplit(Task task, ActivityRecord primary, ActivityRecord secondary,
             Intent secondaryIntent, float ratio) {
         if (task == null || primary == null || primary.finishing) {
+            return;
+        }
+        // Fullscreen and the parallel world both claim the whole task. A task that already
+        // occupies the display cannot be split.
+        if (isExclusiveFullscreen(task)) {
+            Slog.w(TAG, "startSplit: task " + task.mTaskId + " is fullscreen, refuse");
             return;
         }
         if (secondary != null && secondary.finishing) {
@@ -432,6 +441,10 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         if (task == null) {
             return false;
         }
+        if (isExclusiveFullscreen(task)) {
+            Slog.w(TAG, "enterSplit: task " + taskId + " is fullscreen, refuse");
+            return false;
+        }
         if (task.type == Task.IN_PARALLEL_WINDOW || mRightFragments.get(taskId) != null) {
             // Already in the parallel world, nothing to do.
             return true;
@@ -534,6 +547,10 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
     boolean configureMain(int taskId) {
         final Task task = mAtmService.mRootWindowContainer.anyTaskForId(taskId);
         if (task == null) {
+            return false;
+        }
+        if (isExclusiveFullscreen(task)) {
+            Slog.w(TAG, "configureMain: task " + taskId + " is fullscreen, refuse");
             return false;
         }
         final ActivityRecord top = task.getTopNonFinishingActivity();
@@ -1050,6 +1067,23 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         if (parentInfo == null) {
             return;
         }
+        // A split that is carried into fullscreen would show both modes at once. Drop the split
+        // and keep the user's parallel-world preference, so it can split again after leaving
+        // fullscreen. The preference itself is not cleared here.
+        final Task task = mAtmService.mRootWindowContainer.anyTaskForId(taskId);
+        if (task != null && isExclusiveFullscreen(task) && mRightFragments.get(taskId) != null
+                && !mPendingFullscreenExit.get(taskId)) {
+            Slog.i(TAG, "task " + taskId + " entered fullscreen, exiting parallel world");
+            mPendingFullscreenExit.put(taskId, true);
+            mAtmService.mH.post(() -> {
+                mPendingFullscreenExit.delete(taskId);
+                final Task current = mAtmService.mRootWindowContainer.anyTaskForId(taskId);
+                if (current != null && isExclusiveFullscreen(current)) {
+                    exitSplit(taskId);
+                }
+            });
+            return;
+        }
         final Rect taskBounds = parentInfo.getConfiguration().windowConfiguration.getBounds();
         mTaskBounds.put(taskId, new Rect(taskBounds));
         if (shouldUpdateContainer(taskId, parentInfo)) {
@@ -1080,6 +1114,19 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
 
     private static boolean isInPictureInPicture(@NonNull Configuration configuration) {
         return configuration.windowConfiguration.getWindowingMode() == WINDOWING_MODE_PINNED;
+    }
+
+    /**
+     * Whether the task is fullscreen on the display, as opposed to a split-screen stage that
+     * still reports {@link android.app.WindowConfiguration#WINDOWING_MODE_FULLSCREEN}.
+     */
+    private static boolean isExclusiveFullscreen(@NonNull Task task) {
+        if (task.getWindowingMode() != WINDOWING_MODE_FULLSCREEN) {
+            return false;
+        }
+        final Task root = task.getRootTask();
+        return root == null || root == task
+                || root.getWindowingMode() != WINDOWING_MODE_MULTI_WINDOW;
     }
 
     /** Minimum width of the activity, or {@code 0} when it does not declare one. */
