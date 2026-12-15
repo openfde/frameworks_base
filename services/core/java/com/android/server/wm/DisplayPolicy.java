@@ -2988,6 +2988,15 @@ public class DisplayPolicy {
                         == ParallelWorldConfig.MODE_ON;
     }
 
+    // Task visibility and filling content can lag while a minimized task is restored. Use the
+    // focused task mode and bounds so a small freeform window is not mistaken for fullscreen.
+    private boolean isFocusedTaskInNonFullscreenFreeformMode() {
+        final Task task = mFocusedWindow != null ? mFocusedWindow.getTask() : null;
+        return task != null
+                && task.getWindowingMode() == WINDOWING_MODE_FREEFORM
+                && !task.getBounds().equals(mDisplayContent.getBounds());
+    }
+
     public int getFocusedTaskId() {
         if (mFocusedWindow == null) {
             return -1;
@@ -3025,11 +3034,15 @@ public class DisplayPolicy {
     private void updateAutoHideState() {
         final boolean hasVisibleFreeformTask = hasVisibleNonFullscreenFreeformTask();
         final boolean focusedTaskInParallelWorld = isFocusedTaskInParallelWorld();
-        if (hasVisibleFreeformTask || focusedTaskInParallelWorld || isHomeOnTop()) {
+        final boolean focusedTaskInNonFullscreenFreeform =
+                isFocusedTaskInNonFullscreenFreeformMode();
+        if (hasVisibleFreeformTask || focusedTaskInParallelWorld
+                || focusedTaskInNonFullscreenFreeform || isHomeOnTop()) {
             mFullscreenSessionActive = false;
         }
         final boolean fullscreenOnTop = !hasVisibleFreeformTask
                 && !focusedTaskInParallelWorld
+                && !focusedTaskInNonFullscreenFreeform
                 && !mInFreeformMode
                 && mFocusedWindow != null
                 && mFocusedWindow.getActivityType() == WindowConfiguration.ACTIVITY_TYPE_STANDARD
