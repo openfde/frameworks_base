@@ -2613,6 +2613,15 @@
     <!-- Text for toast instructing user to long press escape to exit the current application. [CHAR LIMIT=TOAST]-->
     <string name="exit_toast_on_long_press_escape">Long press Esc key to close this app</string>
 
+    <!-- FDE: hint shown on the first pointer capture after boot. [CHAR LIMIT=TOAST]-->
+    <string name="auto_pointer_uncapture_hint">Pointer capture is active. Press Ctrl+Alt together to release it.</string>
+
+    <!-- FDE: hint shown when pointer capture is temporarily released via Ctrl+Alt. [CHAR LIMIT=TOAST]-->
+    <string name="auto_pointer_capture_released_hint">Pointer capture released. Press Ctrl+Alt together to restore it.</string>
+
+    <!-- FDE: hint shown when tapping the target app while capture is temporarily released. [CHAR LIMIT=TOAST]-->
+    <string name="auto_pointer_capture_restore_hint">Press Ctrl+Alt to enter pointer capture for the full experience.</string>
+
     <!-- The order of these is important, don't reorder without changing Contacts.java --> <skip />
     <!-- Phone number types from android.provider.Contacts. This could be used when adding a new phone number for a contact, for example. -->
     <string-array name="phoneTypes">
