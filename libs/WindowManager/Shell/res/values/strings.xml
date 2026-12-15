@@ -305,6 +305,8 @@
     <string name="parallel_world_guide_exit_hint">Turn it back on in the window menu</string>
     <string name="parallel_world_guide_divider_title">Drag the divider</string>
     <string name="parallel_world_guide_divider_drag">Drag left or right to adjust both panes, the ratio is applied and remembered when released</string>
+    <string name="parallel_world_blocked_by_fullscreen">Exit fullscreen before using Parallel World</string>
+    <string name="fullscreen_blocked_by_parallel_world">Exit Parallel World before entering fullscreen</string>
     <!-- fde end -->
     <!-- Accessibility text for the handle desktop button [CHAR LIMIT=NONE] -->
     <string name="desktop_text">Desktop windowing</string>

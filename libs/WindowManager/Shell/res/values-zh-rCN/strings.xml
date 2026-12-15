@@ -139,6 +139,8 @@
     <string name="parallel_world_guide_exit_hint">"可在标题栏菜单里重新开启"</string>
     <string name="parallel_world_guide_divider_title">"拖动分割线"</string>
     <string name="parallel_world_guide_divider_drag">"左右拖动分割线可调整两边宽度，松手后生效并记住比例"</string>
+    <string name="parallel_world_blocked_by_fullscreen">"全屏时无法使用平行视界，请先退出全屏"</string>
+    <string name="fullscreen_blocked_by_parallel_world">"平行视界开启时无法进入全屏，请先退出平行视界"</string>
     <string name="desktop_text" msgid="9058641752519570266">"窗口化模式"</string>
     <string name="split_screen_text" msgid="1396336058129570886">"分屏"</string>
     <string name="more_button_text" msgid="3655388105592893530">"更多"</string>

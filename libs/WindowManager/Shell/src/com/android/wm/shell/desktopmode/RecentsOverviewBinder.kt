@@ -20,7 +20,9 @@ import android.graphics.Rect
 import android.os.Binder
 import android.os.IBinder
 import android.os.Parcel
+import android.os.RemoteException
 import android.util.Log
+import android.view.Display.DEFAULT_DISPLAY
 import com.android.wm.shell.common.ExternalInterfaceBinder
 
 /**
@@ -83,11 +85,70 @@ class RecentsOverviewBinder(
     @Volatile
     private var valid = true
 
+    private val deathLock = Any()
+    private var linkedClientToken: IBinder? = null
+    private var linkedDeathRecipient: IBinder.DeathRecipient? = null
+    private var linkedDisplayId: Int = DEFAULT_DISPLAY
+
     override fun invalidate() {
         valid = false
+        clearClientDeathToken()
     }
 
     override fun asBinder(): IBinder = this
+
+    private fun registerClientDeathToken(token: IBinder?, displayId: Int) {
+        if (token == null) return
+        var alreadyDead = false
+        synchronized(deathLock) {
+            if (linkedClientToken === token && linkedDisplayId == displayId) {
+                return
+            }
+            unlinkLocked()
+            val recipient = IBinder.DeathRecipient {
+                synchronized(deathLock) {
+                    if (linkedClientToken === token) {
+                        linkedClientToken = null
+                        linkedDeathRecipient = null
+                    }
+                }
+                Log.w(TAG, "Overview client process died; cancelling session display=$displayId")
+                controller.onOverviewClientDied(displayId)
+            }
+            try {
+                token.linkToDeath(recipient, 0)
+                linkedClientToken = token
+                linkedDeathRecipient = recipient
+                linkedDisplayId = displayId
+            } catch (e: RemoteException) {
+                Log.w(TAG, "registerClientDeathToken: client already dead display=$displayId", e)
+                alreadyDead = true
+            }
+        }
+        if (alreadyDead) {
+            controller.onOverviewClientDied(displayId)
+        }
+    }
+
+    private fun clearClientDeathToken() {
+        synchronized(deathLock) {
+            unlinkLocked()
+        }
+    }
+
+    private fun unlinkLocked() {
+        val token = linkedClientToken
+        val recipient = linkedDeathRecipient
+        linkedClientToken = null
+        linkedDeathRecipient = null
+        if (token != null && recipient != null) {
+            try {
+                token.unlinkToDeath(recipient, 0)
+            } catch (_: NoSuchElementException) {
+                // Already unlinked or dead.
+            }
+        }
+    }
 
     private fun <R> call(name: String, action: (DesktopTasksController) -> R): R? {
         var result: R? = null
@@ -194,7 +255,11 @@ class RecentsOverviewBinder(
                 TX_ENTER_OVERVIEW -> {
                     data.enforceInterface(DESCRIPTOR)
                     val displayId = data.readInt()
+                    val clientToken = if (data.dataAvail() > 0) data.readStrongBinder() else null
                     val snapshot = call("enterOverviewSession") { it.enterOverviewSession(displayId) }
+                    if (snapshot != null) {
+                        registerClientDeathToken(clientToken, displayId)
+                    }
                     reply?.writeNoException()
                     if (reply != null) writeSnapshot(reply, snapshot)
                     return true
@@ -281,6 +346,7 @@ class RecentsOverviewBinder(
                     val isFullscreen = data.readInt() != 0
                     val itemId = data.readInt()
                     val focusTaskId = if (data.dataAvail() > 0) data.readInt() else -1
+                    clearClientDeathToken()
                     val committed = call("commitAndExitOverview") {
                         it.commitAndExitOverview(displayId, isFullscreen, itemId, focusTaskId)
                     } ?: false
@@ -291,6 +357,7 @@ class RecentsOverviewBinder(
                 TX_CANCEL_OVERVIEW -> {
                     data.enforceInterface(DESCRIPTOR)
                     val displayId = data.readInt()
+                    clearClientDeathToken()
                     call("cancelOverviewSession") { it.cancelOverviewSession(displayId) }
                     reply?.writeNoException()
                     return true
