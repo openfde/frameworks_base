@@ -187,7 +187,7 @@ import com.android.internal.R;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.SystemServerLock;
 import com.android.internal.annotations.VisibleForTesting;
-import com.android.internal.app.ResolverActivity;
+import com.android.internal.app.ResolverDialogHostActivity;
 import com.android.internal.content.F2fsUtils;
 import com.android.internal.content.InstallLocationUtils;
 import com.android.internal.content.om.OverlayConfig;
@@ -8545,7 +8545,7 @@ public class PackageManagerService implements PackageSender, TestUtilityService 
 
             if (!mResolverReplaced) {
                 mResolveActivity.applicationInfo = mAndroidApplication;
-                mResolveActivity.name = ResolverActivity.class.getName();
+                mResolveActivity.name = ResolverDialogHostActivity.class.getName();
                 mResolveActivity.packageName = mAndroidApplication.packageName;
                 mResolveActivity.processName = "system:ui";
                 mResolveActivity.launchMode = ActivityInfo.LAUNCH_MULTIPLE;

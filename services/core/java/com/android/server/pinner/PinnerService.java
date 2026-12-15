@@ -67,6 +67,7 @@ import android.util.Slog;
 import com.android.internal.annotations.GuardedBy;
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.app.ResolverActivity;
+import com.android.internal.app.ResolverDialogHostActivity;
 import com.android.internal.os.BackgroundThread;
 import com.android.internal.util.DumpUtils;
 import com.android.internal.util.function.pooled.PooledLambda;
@@ -479,7 +480,8 @@ public final class PinnerService extends SystemService {
     }
 
     private boolean isResolverActivity(ActivityInfo info) {
-        return ResolverActivity.class.getName().equals(info.name);
+        return ResolverActivity.class.getName().equals(info.name)
+                || ResolverDialogHostActivity.class.getName().equals(info.name);
     }
 
     public int getWebviewPinQuota() {

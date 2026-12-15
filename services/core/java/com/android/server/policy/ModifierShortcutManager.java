@@ -202,7 +202,9 @@ public class ModifierShortcutManager {
             return null;
         }
         boolean isResolver = com.android.internal.app.ResolverActivity.class.getName().equals(
-                resolvedActivity.name);
+                resolvedActivity.name)
+                || com.android.internal.app.ResolverDialogHostActivity.class.getName().equals(
+                        resolvedActivity.name);
         if (isResolver) {
             label = getIntentCategoryLabel(context,
                     intent.getSelector().getCategories().iterator().next());

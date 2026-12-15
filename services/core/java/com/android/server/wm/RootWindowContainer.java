@@ -140,6 +140,7 @@ import android.window.WindowContainerToken;
 
 import com.android.internal.annotations.VisibleForTesting;
 import com.android.internal.app.ResolverActivity;
+import com.android.internal.app.ResolverDialogHostActivity;
 import com.android.internal.protolog.ProtoLog;
 import com.android.server.LocalServices;
 import com.android.server.am.ActivityManagerService;
@@ -1546,7 +1547,8 @@ class RootWindowContainer extends WindowContainer<DisplayContent>
 
         if (lookForSecondaryHomeActivityInPrimaryHomePackage) {
             // Resolve activities in the same package as currently selected primary home activity.
-            if (ResolverActivity.class.getName().equals(aInfo.name)) {
+            if (ResolverActivity.class.getName().equals(aInfo.name)
+                    || ResolverDialogHostActivity.class.getName().equals(aInfo.name)) {
                 // Always fallback to secondary home component if default home is not set.
                 aInfo = null;
             } else {

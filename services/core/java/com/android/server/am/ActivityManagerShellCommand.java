@@ -1134,7 +1134,7 @@ final class ActivityManagerShellCommand extends ShellCommand {
                 "config_customResolverActivity", "string", "android");
         String customResolverActivity = mInternal.mContext.getString(resId);
         if (TextUtils.isEmpty(customResolverActivity)) {
-            return com.android.internal.app.ResolverActivity.class.getName();
+            return com.android.internal.app.ResolverDialogHostActivity.class.getName();
         }
         return customResolverActivity;
     }
