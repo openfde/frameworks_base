@@ -2455,39 +2455,192 @@ class DesktopTasksController(
         return true
     }
 
-    /** Removes [deskId] while staying in overview; refuses to remove the last remaining desk. */
+    /**
+     * Removes [deskId] while staying in overview and automatically migrates all of its windows
+     * (including minimized ones) to the adjacent desk (left neighbor, or right neighbor when
+     * closing the first desk) instead of closing them. Refuses to remove the last remaining desk.
+     */
     fun removeDeskInOverview(displayId: Int, deskId: Int): Boolean {
         val userId = shellController.currentUserId
         val repository = userRepositories.getProfile(userId)
-        val deskIds = repository.getDeskIds(displayId)
-        if (deskId !in deskIds) {
+        val orderedDeskIds =
+            repository.getDeskIds(displayId).sortedBy { repository.getDeskPosition(it) ?: Int.MAX_VALUE }
+        val removeIdx = orderedDeskIds.indexOf(deskId)
+        if (removeIdx < 0) {
             Log.w(TAG, "removeDeskInOverview: desk=$deskId not found on display=$displayId")
             return false
         }
-        if (deskIds.size <= 1) {
+        if (orderedDeskIds.size <= 1) {
             Log.w(TAG, "removeDeskInOverview: cannot remove last desk=$deskId")
             return false
         }
-        // Clean up any presentation/hidden bookkeeping for this desk and its children.
+        val targetDeskId =
+            if (removeIdx > 0) orderedDeskIds[removeIdx - 1] else orderedDeskIds[1]
+
+        val wct = WindowContainerTransaction()
+        val migratedTasks = ArrayList<Triple<Int, Rect, Boolean>>()
+        // Iterate back-to-front so reparenting with onTop=true preserves relative Z-order.
         val childIds = repository.getFreeformTasksIdsInDeskInZOrder(deskId)
-        for (childId in childIds) {
-            restoreSinglePresentedTask(childId)
+        for (childId in childIds.reversed()) {
+            restoreSinglePresentedTask(childId, hideForSwitch = false)
+            overviewHiddenTokens.remove(childId)
+            overviewSwitchHiddenTaskIds.remove(childId)
+            val runningTask = shellTaskOrganizer.getRunningTaskInfo(childId)
+            val task: TaskInfo =
+                runningTask ?: recentTasksController?.findTaskInBackground(childId) ?: continue
+            val wasMinimized = repository.isMinimizedTaskInDesk(childId, deskId)
+            val taskBounds = Rect(task.configuration.windowConfiguration.bounds)
+            desksOrganizer.moveTaskToDesk(
+                wct = wct,
+                deskId = targetDeskId,
+                task = task,
+                minimized = wasMinimized,
+            )
+            if (runningTask != null) {
+                if (!wasMinimized) {
+                    wct.setHidden(runningTask.token, false)
+                }
+                if (!taskBounds.isEmpty) {
+                    wct.setBounds(runningTask.token, taskBounds)
+                }
+            }
+            migratedTasks.add(Triple(childId, taskBounds, wasMinimized))
         }
+
         overviewHiddenTokens.remove(deskId)
+        overviewSwitchHiddenTaskIds.remove(deskId)
         if (!overviewPreviewedIsFullscreen && overviewPreviewedItemId == deskId) {
             overviewPreviewedItemId = INVALID_TASK_ID
         }
-        removeDesk(
-            displayId = displayId,
-            deskId = deskId,
-            userId = userId,
-            exitReason = ExitReason.RECENTS_DISMISS,
-            shouldEndUpAtHome = false,
-            skipWallpaperAndHomeOrdering = true,
-            removeTasks = true,
+        if (DesktopOverviewPresentation.frontDeskId == deskId) {
+            DesktopOverviewPresentation.forceSetFrontTask(INVALID_TASK_ID, targetDeskId, displayId)
+        }
+        if (repository.isDeskActive(deskId)) {
+            desktopScrimController.handleExitCleanUp(
+                displayId = displayId,
+                shouldEndUpAtHome = false,
+                exitReason = ExitReason.RECENTS_DISMISS,
+            )
+        }
+        val runOnRemoveStart =
+            addDeskRemovalChanges(
+                wct = wct,
+                deskId = deskId,
+                displayId = displayId,
+                userId = userId,
+                exitReason = ExitReason.RECENTS_DISMISS,
+                removeTasks = false,
+            )
+        val handler =
+            if (DesktopOverviewPresentation.isOverviewSessionActive) {
+                getHomeTask(displayId)?.let { home ->
+                    wct.reorder(home.token, /* onTop= */ true)
+                }
+                overviewPreviewTransitionHandler
+            } else {
+                null
+            }
+        val transition = transitions.startTransition(TRANSIT_CHANGE, wct, handler)
+        // Register AddTaskToDesk before RemoveDesk so repository migrates tasks before removing desk.
+        for ((childId, taskBounds, wasMinimized) in migratedTasks) {
+            desksTransitionObserver.addPendingTransition(
+                DeskTransition.AddTaskToDesk(
+                    token = transition,
+                    userId = userId,
+                    displayId = displayId,
+                    deskId = targetDeskId,
+                    taskId = childId,
+                    taskBounds = taskBounds,
+                    minimized = wasMinimized,
+                )
+            )
+        }
+        runOnRemoveStart?.invoke(transition)
+        Log.i(
+            TAG,
+            "removeDeskInOverview removed desk=$deskId -> migrated ${migratedTasks.size} tasks to desk=$targetDeskId display=$displayId",
         )
-        Log.i(TAG, "removeDeskInOverview removed desk=$deskId display=$displayId")
         return true
+    }
+
+    /**
+     * Restores a standalone fullscreen [taskId] back into a freeform window on [preferredDeskId]
+     * (falling back to the active desk or the last/adjacent desk) while staying in overview.
+     * Returns the destination desk id on success, or [INVALID_TASK_ID] on failure.
+     */
+    fun unfullscreenTaskInOverview(
+        displayId: Int,
+        taskId: Int,
+        preferredDeskId: Int = INVALID_TASK_ID,
+    ): Int {
+        if (lockTaskChangeListener.isTaskLocked) {
+            return INVALID_TASK_ID
+        }
+        val task = shellTaskOrganizer.getRunningTaskInfo(taskId)
+        if (task == null) {
+            Log.w(TAG, "unfullscreenTaskInOverview: task=$taskId not found")
+            return INVALID_TASK_ID
+        }
+        val userId = task.userId
+        val repository = userRepositories.getProfile(userId)
+        val orderedDeskIds =
+            repository.getDeskIds(displayId).sortedBy { repository.getDeskPosition(it) ?: Int.MAX_VALUE }
+        if (orderedDeskIds.isEmpty()) {
+            Log.w(TAG, "unfullscreenTaskInOverview: no desks on display=$displayId")
+            return INVALID_TASK_ID
+        }
+        val activeDeskId = repository.getActiveDeskId(displayId)
+        val targetDeskId =
+            when {
+                preferredDeskId != INVALID_TASK_ID && preferredDeskId in orderedDeskIds ->
+                    preferredDeskId
+                activeDeskId != null && activeDeskId in orderedDeskIds -> activeDeskId
+                else -> orderedDeskIds.last()
+            }
+
+        if (overviewPresentedTargets.containsKey(taskId)) {
+            restoreSinglePresentedTask(taskId, hideForSwitch = false)
+        }
+        overviewHiddenTokens.remove(taskId)
+        overviewSwitchHiddenTaskIds.remove(taskId)
+        ringSessionFullscreenIds = ringSessionFullscreenIds.filter { it != taskId }
+        if (overviewPreviewedIsFullscreen && overviewPreviewedItemId == taskId) {
+            overviewPreviewedIsFullscreen = false
+            overviewPreviewedItemId = INVALID_TASK_ID
+        }
+        if (DesktopOverviewPresentation.frontTaskId == taskId && DesktopOverviewPresentation.frontDeskId == INVALID_TASK_ID) {
+            DesktopOverviewPresentation.forceSetFrontTask(taskId, targetDeskId, displayId)
+        }
+
+        val wct = WindowContainerTransaction()
+        wct.setHidden(task.token, false)
+        val taskBounds = addMoveToDeskTaskChanges(wct, task, targetDeskId)
+        val handler =
+            if (DesktopOverviewPresentation.isOverviewSessionActive) {
+                getHomeTask(displayId)?.let { home ->
+                    wct.reorder(home.token, /* onTop= */ true)
+                }
+                overviewPreviewTransitionHandler
+            } else {
+                null
+            }
+        val transition = transitions.startTransition(TRANSIT_CHANGE, wct, handler)
+        desksTransitionObserver.addPendingTransition(
+            DeskTransition.AddTaskToDesk(
+                token = transition,
+                userId = userId,
+                displayId = displayId,
+                deskId = targetDeskId,
+                taskId = taskId,
+                taskBounds = taskBounds,
+                minimized = false,
+            )
+        )
+        Log.i(
+            TAG,
+            "unfullscreenTaskInOverview task=$taskId -> desk=$targetDeskId bounds=$taskBounds display=$displayId",
+        )
+        return targetDeskId
     }
 
     /** Closes a fullscreen task OR a freeform desk task while staying in overview. */
@@ -2754,7 +2907,8 @@ class DesktopTasksController(
         }
         for ((taskId, target) in overviewPresentedTargets) {
             val task = shellTaskOrganizer.getRunningTaskInfo(taskId)
-            val source = overviewPresentedSources[taskId] ?: task?.let { overviewSourceBounds(it) }
+            val liveSource = task?.let { overviewSourceBounds(it) }?.takeIf { !it.isEmpty }
+            val source = liveSource ?: overviewPresentedSources[taskId]
             val leash = shellTaskOrganizer.getTaskLeash(taskId)
             if (leash == null || !leash.isValid || source == null || source.isEmpty || target.isEmpty) {
                 continue
