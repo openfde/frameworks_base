@@ -2968,6 +2968,35 @@ public class DisplayPolicy {
         return task != null && !task.getBounds().equals(mDisplayContent.getBounds());
     }
 
+    // A parallel-world task must never enter the fullscreen auto-hide state machine. Cover both
+    // a task that is already split and one whose feature is on while waiting for the next page.
+    private boolean isFocusedTaskInParallelWorld() {
+        final Task task = mFocusedWindow != null ? mFocusedWindow.getTask() : null;
+        if (task == null) {
+            return false;
+        }
+        if (task.type != Task.NOT_MAGIC_WINDOW) {
+            return true;
+        }
+        final ParallelWorldConfig config = ParallelWorldConfig.get();
+        if (!config.isEnabled()) {
+            return false;
+        }
+        final ActivityRecord top = task.getTopNonFinishingActivity();
+        return top != null && top.info != null
+                && config.getUserMode(mContext, top.packageName)
+                        == ParallelWorldConfig.MODE_ON;
+    }
+
+    // Task visibility and filling content can lag while a minimized task is restored. Use the
+    // focused task mode and bounds so a small freeform window is not mistaken for fullscreen.
+    private boolean isFocusedTaskInNonFullscreenFreeformMode() {
+        final Task task = mFocusedWindow != null ? mFocusedWindow.getTask() : null;
+        return task != null
+                && task.getWindowingMode() == WINDOWING_MODE_FREEFORM
+                && !task.getBounds().equals(mDisplayContent.getBounds());
+    }
+
     public int getFocusedTaskId() {
         if (mFocusedWindow == null) {
             return -1;
@@ -3004,10 +3033,16 @@ public class DisplayPolicy {
 
     private void updateAutoHideState() {
         final boolean hasVisibleFreeformTask = hasVisibleNonFullscreenFreeformTask();
-        if (hasVisibleFreeformTask || isHomeOnTop()) {
+        final boolean focusedTaskInParallelWorld = isFocusedTaskInParallelWorld();
+        final boolean focusedTaskInNonFullscreenFreeform =
+                isFocusedTaskInNonFullscreenFreeformMode();
+        if (hasVisibleFreeformTask || focusedTaskInParallelWorld
+                || focusedTaskInNonFullscreenFreeform || isHomeOnTop()) {
             mFullscreenSessionActive = false;
         }
         final boolean fullscreenOnTop = !hasVisibleFreeformTask
+                && !focusedTaskInParallelWorld
+                && !focusedTaskInNonFullscreenFreeform
                 && !mInFreeformMode
                 && mFocusedWindow != null
                 && mFocusedWindow.getActivityType() == WindowConfiguration.ACTIVITY_TYPE_STANDARD
