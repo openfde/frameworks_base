@@ -1217,8 +1217,18 @@ public class TaskFragmentOrganizerController extends ITaskFragmentOrganizerContr
     }
 
     void dispatchPendingEvents() {
-        if (mAtmService.mWindowManager.mWindowPlacerLocked.isLayoutDeferred()
-                || mPendingTaskFragmentEvents.isEmpty()) {
+        if (mAtmService.mWindowManager.mWindowPlacerLocked.isLayoutDeferred()) {
+            return;
+        }
+        // FDE: Reconcile the organizer-side Task visibility with the live Task visibility before
+        // dispatching. Task visibility changes (e.g. a task moved between an active desk and a
+        // minimized desk) are not reported to TaskFragmentOrganizers by any dedicated event, so
+        // without this the organizer can keep a stale "invisible" state for a now-visible Task
+        // (or the opposite) and then skip re-tilling its organized TaskFragments at the Task's
+        // current bounds. The queued parent info is deduplicated at prepare time when nothing
+        // else changed, so this only adds events on actual visibility flips.
+        reconcileTaskFragmentParentInfoVisibility();
+        if (mPendingTaskFragmentEvents.isEmpty()) {
             return;
         }
         final int organizerNum = mPendingTaskFragmentEvents.size();
@@ -1227,6 +1237,38 @@ public class TaskFragmentOrganizerController extends ITaskFragmentOrganizerContr
                     mTaskFragmentOrganizerState.get(mPendingTaskFragmentEvents.keyAt(i));
             dispatchPendingEvents(state, mPendingTaskFragmentEvents.valueAt(i));
         }
+    }
+
+    private void reconcileTaskFragmentParentInfoVisibility() {
+        boolean hasTrackedTask = false;
+        final int organizerNum = mTaskFragmentOrganizerState.size();
+        for (int i = 0; i < organizerNum; i++) {
+            if (mTaskFragmentOrganizerState.valueAt(i)
+                    .mLastSentTaskFragmentParentInfos.size() > 0) {
+                hasTrackedTask = true;
+                break;
+            }
+        }
+        if (!hasTrackedTask) {
+            return;
+        }
+        mAtmService.mRootWindowContainer.forAllTasks(task -> {
+            if (!task.isLeafTask()) {
+                return;
+            }
+            final boolean taskVisible = task.shouldBeVisible(null /* starting */);
+            for (int i = 0; i < organizerNum; i++) {
+                final TaskFragmentOrganizerState state = mTaskFragmentOrganizerState.valueAt(i);
+                final TaskFragmentParentInfo lastParentInfo =
+                        state.mLastSentTaskFragmentParentInfos.get(task.mTaskId);
+                if (lastParentInfo != null && lastParentInfo.isVisible() != taskVisible) {
+                    addPendingEvent(new PendingTaskFragmentEvent.Builder(
+                            PendingTaskFragmentEvent.EVENT_PARENT_INFO_CHANGED, state.mOrganizer)
+                            .setTask(task)
+                            .build());
+                }
+            }
+        });
     }
 
     private void dispatchPendingEvents(@NonNull TaskFragmentOrganizerState state,
@@ -1336,6 +1378,16 @@ public class TaskFragmentOrganizerController extends ITaskFragmentOrganizerContr
                     .get(event.mTaskFragment);
             final boolean isEmpty = event.mTaskFragment.getNonFinishingActivityCount() == 0;
             return lastInfo == null || lastInfo.isEmpty() != isEmpty;
+        }
+        if (event.mEventType == PendingTaskFragmentEvent.EVENT_PARENT_INFO_CHANGED) {
+            // FDE: Never defer parent info events. The parent info carries the parent Task's
+            // live geometry (bounds, display id, visibility) and, for a Task resize, it is the
+            // only event that reports the new size to the organizer when no TaskFragment
+            // appears or vanishes. Deferring it while the Task is invisible can permanently
+            // desync the organized TaskFragments from the Task size (the organizer keeps
+            // tiling them at the old Task bounds, leaving a dark gap in the Task). The
+            // organizer treats an invisible parent info as a cheap visibility-only update.
+            return true;
         }
         return false;
     }
