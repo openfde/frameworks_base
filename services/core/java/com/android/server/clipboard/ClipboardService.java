@@ -86,9 +86,11 @@ import android.os.RemoteCallbackList;
 import android.os.RemoteException;
 import android.os.ServiceManager;
 import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.UserManager;
 import android.provider.DeviceConfig;
+import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.ArrayMap;
@@ -122,6 +124,7 @@ import com.android.server.contentcapture.ContentCaptureManagerInternal;
 import com.android.server.uri.UriGrantsManagerInternal;
 import com.android.server.wm.WindowManagerInternal;
 
+import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -181,6 +184,23 @@ public class ClipboardService extends SystemService {
     private final IBinder mPermissionOwner;
     private final Consumer<ClipData> mClipboardMonitor;
     private final Handler mWorkerHandler;
+    private android.openfde.Clipboard waydroidClipboard = null;
+
+    // ---- OpenFDE (waydroid) clipboard bridge configuration ----
+    // The host clipboard bridge is a pure string channel. Plain text is transported
+    // verbatim, while FILES use the Linux "text/uri-list" convention: newline separated
+    // file:// URIs that point to paths the Linux host can open directly.
+    private static final String WAYDROID_EXTERNAL_DOC_AUTHORITY =
+            "com.android.externalstorage.documents";
+    private static final String WAYDROID_EXTERNAL_DOC_ROOT = "primary:";
+    private static final String WAYDROID_LINUX_DOC_AUTHORITY =
+            "com.android.documentsui.linux.user";
+    private static final String WAYDROID_VOLUMES_MOUNT = "/volumes/";
+    private static final String WAYDROID_HOST_DATA_PROPERTY = "openfde.host_data_path";
+    /** Metadata keys/values mirrored from DocumentsUI's RuntimeDocumentClipper. */
+    private static final String WAYDROID_CLIP_OP_TYPE_KEY = "clipper:opType";
+    private static final int WAYDROID_CLIP_OP_COPY = 1;
+
 
     @GuardedBy("mLock")
     // Maps (userId, deviceId) to Clipboard.
@@ -253,6 +273,8 @@ public class ClipboardService extends SystemService {
         HandlerThread workerThread = new HandlerThread(TAG);
         workerThread.start();
         mWorkerHandler = workerThread.getThreadHandler();
+        waydroidClipboard = android.openfde.Clipboard.getInstance(context);
+
     }
 
     @Override
@@ -617,6 +639,7 @@ public class ClipboardService extends SystemService {
             synchronized (mLock) {
                 scheduleAutoClear(userId, intendingUid, intendingDeviceId);
                 setPrimaryClipInternalLocked(clip, intendingUid, intendingDeviceId, sourcePackage);
+                pushClipToHost(clip);
             }
         }
 
@@ -710,7 +733,7 @@ public class ClipboardService extends SystemService {
                             clipboard.primaryClipUid, intendingUid, wasAccessShown);
                     scheduleAutoClear(userId, intendingUid, intendingDeviceId);
                 }
-                return clipboard.primaryClip;
+                return computeEffectivePrimaryClipLocked(clipboard);
             }
         }
 
@@ -733,8 +756,13 @@ public class ClipboardService extends SystemService {
             }
             synchronized (mLock) {
                 Clipboard clipboard = getClipboardLocked(intendingUserId, intendingDeviceId);
-                return (clipboard != null && clipboard.primaryClip != null)
-                        ? clipboard.primaryClip.getDescription() : null;
+                if (clipboard != null) {
+                    ClipData effective = computeEffectivePrimaryClipLocked(clipboard);
+                    if (effective != null) {
+                        return effective.getDescription();
+                    }
+                }
+                return null;
             }
         }
 
@@ -757,8 +785,18 @@ public class ClipboardService extends SystemService {
             }
             synchronized (mLock) {
                 Clipboard clipboard = getClipboardLocked(intendingUserId, intendingDeviceId);
-                return clipboard != null && clipboard.primaryClip != null;
+                if (clipboard != null && clipboard.primaryClip != null) {
+                    return true;
+                }
             }
+            // The OpenFDE host may hold the clipboard even when the local Android
+            // clipboard is empty (e.g. content copied from Linux).
+            String waydroidPaste = safeGetWaydroidClipboard();
+            if (!TextUtils.isEmpty(waydroidPaste)) {
+                Slog.d(TAG, "bella_waydroid hasPrimaryClip waydroidPaste " + waydroidPaste);
+                return true;
+            }
+            return false;
         }
 
         @Override
@@ -834,10 +872,17 @@ public class ClipboardService extends SystemService {
                 Clipboard clipboard = getClipboardLocked(intendingUserId, intendingDeviceId);
                 if (clipboard != null && clipboard.primaryClip != null) {
                     CharSequence text = clipboard.primaryClip.getItemAt(0).getText();
-                    return text != null && text.length() > 0;
+                    if (text != null && text.length() > 0) {
+                        return true;
+                    }
                 }
-                return false;
             }
+            // Fall back to the OpenFDE host clipboard, but do not report files as text.
+            String waydroidPaste = safeGetWaydroidClipboard();
+            if (!TextUtils.isEmpty(waydroidPaste)) {
+                return !android.openfde.Clipboard.isFileUriList(waydroidPaste);
+            }
+            return false;
         }
 
         @android.annotation.EnforcePermission(android.Manifest.permission.SET_CLIP_SOURCE)
@@ -1783,5 +1828,218 @@ public class ClipboardService extends SystemService {
             }
         }
         return uid;
+    }
+
+    // --------------------------------------------------------------------------
+    // OpenFDE (waydroid) host clipboard bridge
+    // --------------------------------------------------------------------------
+
+    /**
+     * Pushes a clip that was just set on the Android clipboard to the Linux host.
+     * Plain text is sent verbatim; file clips are resolved to Linux host file paths
+     * and transported as a newline separated {@code file://} uri-list so the host
+     * treats them as actual files (this is the Linux "text/uri-list" convention).
+     */
+    private void pushClipToHost(ClipData clip) {
+        if (waydroidClipboard == null || clip == null || clip.getItemCount() <= 0) {
+            return;
+        }
+        List<String> hostPaths = clipToHostPaths(clip);
+        if (hostPaths != null && !hostPaths.isEmpty()) {
+            Slog.d(TAG, "bella_waydroid checkAndSetPrimaryClip file(s) " + hostPaths);
+            waydroidClipboard.sendClipboardFiles(hostPaths);
+            return;
+        }
+        ClipData.Item firstItem = clip.getItemAt(0);
+        if (firstItem != null && firstItem.getText() != null) {
+            String text = firstItem.getText().toString();
+            Slog.d(TAG, "bella_waydroid checkAndSetPrimaryClip text " + text);
+            waydroidClipboard.sendClipboardData(text);
+        }
+    }
+
+    /**
+     * Merges the local Android clipboard with the OpenFDE host clipboard and returns
+     * the clip an app should receive. The host clipboard is authoritative when it has
+     * content; a host file uri-list that matches a clip copied from Android earlier is
+     * returned as the local clip to preserve copy/move metadata (op type, source parent).
+     */
+    @GuardedBy("mLock")
+    private ClipData computeEffectivePrimaryClipLocked(Clipboard clipboard) {
+        if (waydroidClipboard == null || waydroidClipboard.getService() == null) {
+            return clipboard.primaryClip;
+        }
+        String hostPaste = safeGetWaydroidClipboard();
+        if (TextUtils.isEmpty(hostPaste)) {
+            return clipboard.primaryClip;
+        }
+        Slog.d(TAG, "bella_waydroid getPrimaryClip waydroidPaste " + hostPaste);
+
+        List<String> hostPaths = android.openfde.Clipboard.getFileUriList(hostPaste);
+        if (hostPaths != null && !hostPaths.isEmpty()) {
+            // Host has file(s). If they are exactly the files copied from Android
+            // earlier, keep the local clip so its op-type / source-parent metadata
+            // (used by DocumentsUI/Launcher paste) survives the round trip.
+            List<String> localPaths = clipToHostPaths(clipboard.primaryClip);
+            if (sameFilePaths(localPaths, hostPaths)) {
+                return clipboard.primaryClip;
+            }
+            return buildHostFileClip(hostPaths);
+        }
+
+        // Host has plain text. Prefer the local clip when it is the same text.
+        if (clipboard.primaryClip != null && clipboard.primaryClip.getItemCount() > 0) {
+            ClipData.Item first = clipboard.primaryClip.getItemAt(0);
+            if (first.getText() != null && first.getUri() == null) {
+                if (hostPaste.contentEquals(first.getText())) {
+                    return clipboard.primaryClip;
+                }
+            }
+        }
+        return buildTextClip(hostPaste);
+    }
+
+    /**
+     * Reads the OpenFDE host clipboard safely, returning an empty string when the host
+     * service is unavailable or the read fails.
+     */
+    private String safeGetWaydroidClipboard() {
+        if (waydroidClipboard == null || waydroidClipboard.getService() == null) {
+            return "";
+        }
+        try {
+            String value = waydroidClipboard.getClipboardData();
+            return value != null ? value : "";
+        } catch (Exception e) {
+            Slog.w(TAG, "Failed to read OpenFDE (waydroid) clipboard", e);
+            return "";
+        }
+    }
+
+    /**
+     * Converts a single Android {@link Uri} (content:// document or file://) into a
+     * Linux host filesystem path so the host can resolve it to a real file.
+     *
+     * <ul>
+     *   <li>External-storage documents ({@code primary:...}) map to the container's
+     *       {@code /data/media/0/...} which lives on the host under the
+     *       {@code openfde.host_data_path} data directory.</li>
+     *   <li>OpenFDE Linux-volume documents ({@code com.android.documentsui.linux.user})
+     *       carry an absolute container path {@code /volumes/<uuid>/...}; stripping the
+     *       {@code /volumes/<uuid>} prefix yields the real host path.</li>
+     *   <li>{@code file://} URIs are assumed to already be host paths.</li>
+     * </ul>
+     *
+     * @return host path, or {@code null} when the uri cannot be mapped.
+     */
+    private String toHostPath(Uri uri) {
+        if (uri == null) {
+            return null;
+        }
+        if ("file".equals(uri.getScheme())) {
+            return uri.getPath();
+        }
+        if (!"content".equals(uri.getScheme())) {
+            return null;
+        }
+        final String authority = uri.getAuthority();
+        final String docId;
+        try {
+            docId = DocumentsContract.getDocumentId(uri);
+        } catch (Exception e) {
+            return null;
+        }
+        if (docId == null) {
+            return null;
+        }
+        if (WAYDROID_EXTERNAL_DOC_AUTHORITY.equals(authority)
+                && docId.startsWith(WAYDROID_EXTERNAL_DOC_ROOT)) {
+            final String rel = docId.substring(WAYDROID_EXTERNAL_DOC_ROOT.length());
+            if (rel.isEmpty() || rel.startsWith("/")) {
+                return null;
+            }
+            String hostDataPath = SystemProperties.get(WAYDROID_HOST_DATA_PROPERTY);
+            if (TextUtils.isEmpty(hostDataPath)) {
+                Slog.w(TAG, "Waydroid host data path property missing for external storage clip");
+                return null;
+            }
+            return hostDataPath + "/data/media/0/" + rel;
+        }
+        if (WAYDROID_LINUX_DOC_AUTHORITY.equals(authority)
+                && docId.startsWith(WAYDROID_VOLUMES_MOUNT)) {
+            final int slash = docId.indexOf('/', WAYDROID_VOLUMES_MOUNT.length());
+            if (slash <= 0 || slash >= docId.length() - 1) {
+                return null;
+            }
+            return docId.substring(slash);
+        }
+        return null;
+    }
+
+    /**
+     * Returns the Linux host paths represented by a file ClipData, or {@code null} when
+     * the clip is not (entirely) a file list (e.g. it contains plain text).
+     */
+    private List<String> clipToHostPaths(ClipData clip) {
+        if (clip == null || clip.getItemCount() <= 0) {
+            return null;
+        }
+        List<String> result = new ArrayList<>(clip.getItemCount());
+        for (int i = 0; i < clip.getItemCount(); i++) {
+            ClipData.Item item = clip.getItemAt(i);
+            if (item == null || item.getUri() == null) {
+                return null;
+            }
+            // File copies carry a uri; a pure text item means this is a text clip.
+            if (item.getText() != null) {
+                return null;
+            }
+            String hostPath = toHostPath(item.getUri());
+            if (hostPath == null) {
+                return null;
+            }
+            result.add(hostPath);
+        }
+        return result;
+    }
+
+    /** Builds a text/plain {@link ClipData} from a host text value. */
+    private static ClipData buildTextClip(CharSequence text) {
+        return new ClipData("host clipboard",
+                new String[]{ClipDescription.MIMETYPE_TEXT_PLAIN},
+                new ClipData.Item(text));
+    }
+
+    /**
+     * Builds a text/uri-list {@link ClipData} whose items are {@code file://} host URIs,
+     * tagged as a copy operation so DocumentsUI/Launcher can paste them as files.
+     */
+    private static ClipData buildHostFileClip(List<String> hostPaths) {
+        if (hostPaths == null || hostPaths.isEmpty()) {
+            return null;
+        }
+        ClipData clip = null;
+        for (String path : hostPaths) {
+            // Uri.fromFile handles encoding of spaces/special characters and always
+            // yields an absolute file:/// URI; consumers read it back via getPath().
+            ClipData.Item item = new ClipData.Item(Uri.fromFile(new java.io.File(path)));
+            if (clip == null) {
+                clip = new ClipData("host clipboard",
+                        new String[]{ClipDescription.MIMETYPE_TEXT_URILIST}, item);
+            } else {
+                clip.addItem(item);
+            }
+        }
+        PersistableBundle extras = new PersistableBundle();
+        extras.putInt(WAYDROID_CLIP_OP_TYPE_KEY, WAYDROID_CLIP_OP_COPY);
+        clip.getDescription().setExtras(extras);
+        return clip;
+    }
+
+    private static boolean sameFilePaths(List<String> a, List<String> b) {
+        if (a == null || b == null || a.size() != b.size()) {
+            return false;
+        }
+        return new HashSet<>(a).equals(new HashSet<>(b));
     }
 }
