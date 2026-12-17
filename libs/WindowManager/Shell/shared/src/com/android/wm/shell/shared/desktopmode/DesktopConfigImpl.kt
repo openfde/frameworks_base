@@ -75,10 +75,13 @@ class DesktopConfigImpl(private val context: Context, private val desktopState: 
         )
 
     override val maxDeskLimit: Int =
-        SystemProperties.getInt(
-            MAX_DESK_LIMIT_SYS_PROP,
-            context.getResources().getInteger(R.integer.config_maxDesktopWindowingDesks),
-        )
+        SystemProperties.getInt(MAX_DESK_LIMIT_SYS_PROP, DEFAULT_MAX_DESK_LIMIT).let { configured ->
+            if (configured <= 0 || configured > DEFAULT_MAX_DESK_LIMIT) {
+                DEFAULT_MAX_DESK_LIMIT
+            } else {
+                configured
+            }
+        }
 
     override val desktopDensityOverride: Int =
         SystemProperties.getInt("persist.wm.debug.desktop_mode_density", 284)
@@ -133,10 +136,14 @@ class DesktopConfigImpl(private val context: Context, private val desktopState: 
          */
         private const val MAX_TASK_LIMIT_SYS_PROP = "persist.wm.debug.desktop_max_task_limit"
 
+        /** Maximum number of desks allowed per user (and default when sysprop is unset/0). */
+        private const val DEFAULT_MAX_DESK_LIMIT: Int = 17
+
         /**
          * Sysprop declaring the maximum number of Desks a user can create.
          *
-         * If it is not defined, then `R.integer.config_maxDesktopWindowingDesks` is used.
+         * If it is not defined or <= 0, [DEFAULT_MAX_DESK_LIMIT] is used; values above
+         * [DEFAULT_MAX_DESK_LIMIT] are capped to [DEFAULT_MAX_DESK_LIMIT].
          *
          * The limit does NOT affect desks created by connecting additional displays.
          */
