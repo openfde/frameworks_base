@@ -4585,9 +4585,14 @@ public class PhoneWindowManager implements WindowManagerPolicy {
                 }
                 break;
             }
-            case KeyEvent.KEYCODE_F10:
-                if (event.isCtrlPressed() && down){
-                    showRecentApps();
+            case KeyEvent.KEYCODE_DPAD_UP:
+                // Ctrl+Up toggles Mission Control / Recents overview, pairing with Ctrl+Left/Right
+                // for desktop space navigation.
+                if (event.isCtrlPressed() && isBareCtrlShortcut(event)) {
+                    if (down && event.getRepeatCount() == 0) {
+                        mHandler.post(this::toggleRecentApps);
+                    }
+                    result &= ~ACTION_PASS_TO_USER;
                 }
                 break;
             case KeyEvent.KEYCODE_D:
