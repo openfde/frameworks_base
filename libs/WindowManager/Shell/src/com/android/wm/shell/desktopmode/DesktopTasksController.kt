@@ -107,7 +107,6 @@ import com.android.internal.jank.Cuj.CUJ_DESKTOP_MODE_SNAP_RESIZE
 import com.android.internal.jank.InteractionJankMonitor
 import com.android.internal.policy.DesktopModeCompatPolicy
 import com.android.internal.policy.ITaskSwitchService
-import com.android.internal.policy.SystemBarUtils.getDesktopViewAppHeaderHeightPx
 import com.android.internal.protolog.ProtoLog
 import com.android.internal.util.LatencyTracker
 import com.android.window.flags.Flags
@@ -4233,8 +4232,14 @@ class DesktopTasksController(
                     ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOW_ALWAYS
                 launchBounds = bounds
                 launchDisplayId = displayId
-                // Set launch bounds size as flexible so core can recalculate.
-                flexibleLaunchSize = rememberedBounds == null
+                // FDE: keep the launch bounds computed here (72% desktop default, or the
+                // user-resized remembered bounds) as the authoritative size. Do not mark the
+                // size as flexible: when flexibleLaunchSize is true, WM Core discards these
+                // bounds and recomputes its own aspect-ratio/orientation-aware size, so the
+                // same page (e.g. wallpaper / network / settings deep links) opens at
+                // different window sizes depending on the entry point. A fixed size unifies
+                // every launch on the same 72% window.
+                flexibleLaunchSize = false
             }
 
         wct.sendPendingIntent(pendingIntent, null, ops.toBundle())
@@ -4535,7 +4540,11 @@ class DesktopTasksController(
             if (taskBoundsBeforeMaximize != null) {
                 destinationBounds.set(taskBoundsBeforeMaximize)
             } else {
-                destinationBounds.set(calculateInitialBounds(displayLayout, taskInfo))
+                // FDE: restore to the same unified 72% default desktop size used at launch
+                // (calculateDefaultDesktopTaskBounds) instead of the aspect-ratio-aware
+                // calculateInitialBounds(), so maximize -> restore returns the window to the
+                // size it would have been opened with from any entry point.
+                destinationBounds.set(calculateDefaultDesktopTaskBounds(displayLayout))
             }
         } else {
             // Save current bounds so that task can be restored back to original bounds if necessary
@@ -6534,19 +6543,6 @@ class DesktopTasksController(
     @VisibleForTesting
     fun getInitialBounds(displayLayout: DisplayLayout, taskInfo: TaskInfo, deskId: Int): Rect {
         val repository = userRepositories.getProfile(taskInfo.userId)
-        // If caption insets should be excluded from app bounds, ensure caption insets
-        // are excluded from the ideal initial bounds when scaling non-resizeable apps.
-        // Caption insets stay fixed and don't scale with bounds.
-        val displayId = repository.getDisplayForDesk(deskId)
-        val displayContext = displayController.getDisplayContext(displayId) ?: context
-        val captionInsets =
-            if (Flags.refactorCaptionSandboxingToCore()) {
-                taskInfo.freeformCaptionInsets(displayLayout)
-            } else if (desktopModeCompatPolicy.shouldExcludeCaptionFromAppBounds(taskInfo)) {
-                getDesktopViewAppHeaderHeightPx(displayContext)
-            } else {
-                0
-            }
         val rememberedBounds =
             calculateRememberedBounds(
                 repository,
@@ -6554,9 +6550,12 @@ class DesktopTasksController(
                 displayLayout,
                 taskInfo,
             )
-        val bounds =
-            rememberedBounds
-                ?: calculateInitialBounds(displayLayout, taskInfo, captionInsets = captionInsets)
+        // FDE: unify every desktop launch path on the same 72% default window size
+        // (calculateDefaultDesktopTaskBounds), regardless of the target activity. The
+        // aspect-ratio/orientation-aware calculateInitialBounds() can letterbox pages (e.g.
+        // the wallpaper / network Settings pages) into different, smaller sizes per activity,
+        // which made the same page open at different sizes from different entry points.
+        val bounds = rememberedBounds ?: calculateDefaultDesktopTaskBounds(displayLayout)
         var hasLayoutGravityApplied = false
         if (!repository.isActiveTask(taskInfo.taskId)) {
             // Only apply layout gravity to new tasks in desk.

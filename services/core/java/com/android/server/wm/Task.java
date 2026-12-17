@@ -3136,6 +3136,31 @@ class Task extends TaskFragment {
     }
 
     @Override
+    public void onRequestedOverrideConfigurationChanged(Configuration overrideConfiguration) {
+        // The diff must be taken before the override is applied so that it is measured against
+        // the current requested bounds (same requirement as in
+        // WindowContainer#onRequestedOverrideConfigurationChanged).
+        final int boundsDiff = diffRequestedOverrideBounds(
+                overrideConfiguration.windowConfiguration.getBounds());
+        super.onRequestedOverrideConfigurationChanged(overrideConfiguration);
+        if (boundsDiff != BOUNDS_CHANGE_NONE) {
+            // FDE: Notify the TaskFragment organizer of the new Task bounds as soon as they are
+            // applied. The embedding contract (see SplitController#onTaskFragmentParentInfoChanged)
+            // expects a parent info carrying the new Task bounds on Task size changes, but WMS
+            // only sends parent info on display change, child position/visibility change and
+            // decor surface changes. For a plain freeform Task bounds change (maximize, restore,
+            // unminimize, launch placement re-applying remembered bounds, desk switch) none of
+            // those events fires, and the organizer would only learn the new size indirectly
+            // from a TaskFragment info-changed event that piggybacks a parent info. That
+            // piggyback is lost when the event is deferred while the Task is invisible, leaving
+            // the organized TaskFragments tiled at the old Task size (stale relative bounds:
+            // the fragments stop covering the Task and the Task surface shows through as a
+            // dark gap next to the content).
+            sendTaskFragmentParentInfoChangedIfNeeded();
+        }
+    }
+
+    @Override
     public boolean isCompatible(int windowingMode, int activityType) {
         // TODO: Should we just move this to ConfigurationContainer?
         if (activityType == ACTIVITY_TYPE_UNDEFINED) {
