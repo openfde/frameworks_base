@@ -35,8 +35,15 @@ final class OpenfdeDisplayModeClient {
         void apply(Display.Mode mode);
     }
 
+    /** Applies a settled display topology; always invoked on the handler's thread. */
+    interface TopologyApplier {
+        // position: 1=left, 2=right, 3=top, 4=bottom
+        void apply(int position);
+    }
+
     private final Handler mHandler;
     private final ModeApplier mApplier;
+    private final TopologyApplier mTopologyApplier;
 
     private final IOpenfdeDisplayCallback.Stub mCallback = new IOpenfdeDisplayCallback.Stub() {
         @Override
@@ -54,6 +61,12 @@ final class OpenfdeDisplayModeClient {
         }
 
         @Override
+        public void onDisplayTopologyChanged(int position) {
+            Slog.i(TAG, "HWC reports display topology position=" + position);
+            mHandler.post(() -> mTopologyApplier.apply(position));
+        }
+
+        @Override
         public int getInterfaceVersion() {
             return IOpenfdeDisplayCallback.VERSION;
         }
@@ -64,9 +77,11 @@ final class OpenfdeDisplayModeClient {
         }
     };
 
-    OpenfdeDisplayModeClient(Handler handler, ModeApplier applier) {
+    OpenfdeDisplayModeClient(Handler handler, ModeApplier applier,
+            TopologyApplier topologyApplier) {
         mHandler = handler;
         mApplier = applier;
+        mTopologyApplier = topologyApplier;
     }
 
     void start() {
