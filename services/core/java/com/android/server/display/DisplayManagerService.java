@@ -806,39 +806,37 @@ public final class DisplayManagerService extends SystemService {
         final LocalService localService = new LocalService();
         publishLocalService(DisplayManagerInternal.class, localService);
 
-
-        mHandler.post(mExternalPositionPollRunnable);
-
         new OpenfdeDisplayModeClient(mHandler, mode -> {
             if (SystemProperties.getBoolean("persist.openfde.auto_resolution", true)) {
                 setUserPreferredDisplayModeInternal(Display.DEFAULT_DISPLAY, mode);
             }
+        }, position -> {
+            // Event-driven topology update from X11 HWC. Cache the latest value so a
+            // late display-add can apply the settled topology after the graph is ready.
+            Slog.i(TAG, "OpenFDE: HWC topology position=" + position);
+            mLastOpenfdeTopologyPosition = position;
+            applyOpenfdeTopologyPosition(positionToString(position));
         }).start();
     }
 
-    private final Runnable mExternalPositionPollRunnable = new Runnable() {
-        @Override
-        public void run() {
-            final String current = SystemProperties.get("openfde.external_position", "");
-            if (!current.equals(mLastExternalPosition)) {
-                mLastExternalPosition = current;
-                if (!current.isEmpty()) {
-                    Slog.i(TAG, "OpenFDE: external_position changed to " + current
-                            + ", re-applying display topology");
-                    applyOpenfdeExternalPosition();
-                }
-            }
-            mHandler.postDelayed(this, EXTERNAL_POSITION_POLL_MS);
+    // Latest topology position reported by X11 HWC via OpenfdeDisplayModeClient.
+    // 0 means no report yet. Used to re-apply after a late display-add without
+    // polling any system property.
+    private int mLastOpenfdeTopologyPosition = 0;
+
+    private static String positionToString(int position) {
+        switch (position) {
+            case 1: return "left";
+            case 2: return "right";
+            case 3: return "top";
+            case 4: return "bottom";
+            default: return "";
         }
-    };
-    private String mLastExternalPosition =
-            SystemProperties.get("openfde.external_position", "");
-    private static final long EXTERNAL_POSITION_POLL_MS = 1000;
+    }
 
-
-    private void applyOpenfdeExternalPosition() {
-        final String position = SystemProperties.get("openfde.external_position", "");
-        if (!"left".equals(position) && !"right".equals(position)) {
+    private void applyOpenfdeTopologyPosition(String position) {
+        if (!"left".equals(position) && !"right".equals(position)
+                && !"top".equals(position) && !"bottom".equals(position)) {
             return;
         }
         final DisplayTopology topology = mDisplayTopologyCoordinator.getTopology();
@@ -860,7 +858,6 @@ public final class DisplayManagerService extends SystemService {
         final int primaryId = topology.getPrimaryDisplayId();
         final float rootWidth = root.getWidth();
         final float rootHeight = root.getHeight();
-        final boolean externalOnRight = "right".equals(position);
         for (Map.Entry<Integer, DisplayTopology.TreeNode> entry : nodes.entrySet()) {
             final int displayId = entry.getKey();
             if (displayId == primaryId) {
@@ -868,8 +865,20 @@ public final class DisplayManagerService extends SystemService {
                 continue;
             }
             final DisplayTopology.TreeNode node = entry.getValue();
-            final float x = externalOnRight ? rootWidth : -node.getWidth();
-            final float y = (rootHeight - node.getHeight()) / 2f;
+            final float x, y;
+            if ("left".equals(position)) {
+                x = -node.getWidth();
+                y = (rootHeight - node.getHeight()) / 2f;
+            } else if ("right".equals(position)) {
+                x = rootWidth;
+                y = (rootHeight - node.getHeight()) / 2f;
+            } else if ("top".equals(position)) {
+                x = (rootWidth - node.getWidth()) / 2f;
+                y = -node.getHeight();
+            } else { // bottom
+                x = (rootWidth - node.getWidth()) / 2f;
+                y = rootHeight;
+            }
             newPos.put(displayId, new PointF(x, y));
         }
 
@@ -7227,7 +7236,12 @@ public final class DisplayManagerService extends SystemService {
                     return;
                 }
                 mDisplayTopologyCoordinator.onDisplayAdded(info);
-                applyOpenfdeExternalPosition();
+                // Re-apply the last HWC-reported topology now that the graph has the
+                // new display. No property read: position comes from the callback.
+                if (mLastOpenfdeTopologyPosition != 0) {
+                    applyOpenfdeTopologyPosition(
+                            positionToString(mLastOpenfdeTopologyPosition));
+                }
             } else {
                 mDisplayTopologyCoordinator.onDisplayRemoved(displayId);
             }
