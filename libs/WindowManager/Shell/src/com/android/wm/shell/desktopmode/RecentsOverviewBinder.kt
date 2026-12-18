@@ -51,8 +51,9 @@ import com.android.wm.shell.common.ExternalInterfaceBinder
  *     13 createDeskInOverview(displayId) -> int
  *     14 removeDeskInOverview(displayId, deskId) -> int
  *     15 closeFullscreenTaskInOverview(taskId) -> int
- *     16 commitAndExitOverview(displayId, isFullscreen, itemId) -> int
+ *     16 commitAndExitOverview(displayId, isFullscreen, itemId, focusTaskId) -> int
  *     17 cancelOverviewSession(displayId)
+ *     18 unfullscreenTaskInOverview(displayId, taskId, preferredDeskId) -> int (targetDeskId or -1)
  * </pre>
  */
 class RecentsOverviewBinder(
@@ -80,6 +81,7 @@ class RecentsOverviewBinder(
         private const val TX_CLOSE_FULLSCREEN = 15
         private const val TX_COMMIT_EXIT = 16
         private const val TX_CANCEL_OVERVIEW = 17
+        private const val TX_UNFULLSCREEN_TASK = 18
     }
 
     @Volatile
@@ -360,6 +362,18 @@ class RecentsOverviewBinder(
                     clearClientDeathToken()
                     call("cancelOverviewSession") { it.cancelOverviewSession(displayId) }
                     reply?.writeNoException()
+                    return true
+                }
+                TX_UNFULLSCREEN_TASK -> {
+                    data.enforceInterface(DESCRIPTOR)
+                    val displayId = data.readInt()
+                    val taskId = data.readInt()
+                    val preferredDeskId = if (data.dataAvail() > 0) data.readInt() else -1
+                    val targetDeskId = call("unfullscreenTaskInOverview") {
+                        it.unfullscreenTaskInOverview(displayId, taskId, preferredDeskId)
+                    } ?: -1
+                    reply?.writeNoException()
+                    reply?.writeInt(targetDeskId)
                     return true
                 }
             }
