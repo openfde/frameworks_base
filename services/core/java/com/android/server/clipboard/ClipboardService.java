@@ -60,6 +60,7 @@ import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.ContentProvider;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.Context;
 import android.content.IClipboard;
 import android.content.IOnPrimaryClipChangedListener;
@@ -67,6 +68,7 @@ import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.pm.PackageManagerInternal;
 import android.content.pm.UserInfo;
+import android.database.Cursor;
 import android.graphics.drawable.Drawable;
 import android.hardware.display.DisplayManager;
 import android.net.Uri;
@@ -91,6 +93,7 @@ import android.os.UserHandle;
 import android.os.UserManager;
 import android.provider.DeviceConfig;
 import android.provider.DocumentsContract;
+import android.provider.MediaStore;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.ArrayMap;
@@ -197,9 +200,38 @@ public class ClipboardService extends SystemService {
             "com.android.documentsui.linux.user";
     private static final String WAYDROID_VOLUMES_MOUNT = "/volumes/";
     private static final String WAYDROID_HOST_DATA_PROPERTY = "openfde.host_data_path";
+    /**
+     * Standard AOSP documents authorities that DocumentsUI also presents (Downloads,
+     * Pictures/Music/Videos via MediaStore, ...).  Their documents live on the primary
+     * storage volume, i.e. inside the container's {@code /data/media/0}, which the Linux
+     * host reaches at {@code openfde.host_data_path}/data/media/0, so they can be resolved
+     * to a real host path just like {@code primary:} external-storage documents.  Without
+     * these, copying such a file to the Linux file manager silently pushed nothing to the
+     * host clipboard (no "Paste" entry).
+     */
+    private static final String MEDIA_DOC_AUTHORITY = "com.android.providers.media.documents";
+    private static final String DOWNLOADS_DOC_AUTHORITY =
+            "com.android.providers.downloads.documents";
     /** Metadata keys/values mirrored from DocumentsUI's RuntimeDocumentClipper. */
     private static final String WAYDROID_CLIP_OP_TYPE_KEY = "clipper:opType";
     private static final int WAYDROID_CLIP_OP_COPY = 1;
+
+    // ---- OpenFDE (waydroid) host clipboard read cache ----
+    // Reading the Linux host clipboard is a blocking gbinder RPC whose latency
+    // bubbles up from spawning wl-paste/xclip on the host, so it must NEVER run
+    // while holding {@link #mLock} (a slow/stalled host would otherwise freeze
+    // every clipboard caller in the whole system).  Instead the host value is read
+    // at most once per {@link #WAYDROID_HOST_PASTE_MAX_AGE_MILLIS} with single-flight
+    // semantics, so a burst of clipboard readers collapses to a single (lock-free)
+    // RPC and steady-state reads hit the cache.  The host itself bounds the call
+    // with its own subprocess timeout (see waydroid clipboard_manager.py), keeping
+    // the worst case wait finite and out of the clipboard critical section.
+    private static final long WAYDROID_HOST_PASTE_MAX_AGE_MILLIS = 300L;
+    private final Object mHostPasteLock = new Object();
+    @GuardedBy("mHostPasteLock")
+    private String mHostPaste = "";
+    @GuardedBy("mHostPasteLock")
+    private long mHostPasteTimestamp = 0;
 
 
     @GuardedBy("mLock")
@@ -639,8 +671,23 @@ public class ClipboardService extends SystemService {
             synchronized (mLock) {
                 scheduleAutoClear(userId, intendingUid, intendingDeviceId);
                 setPrimaryClipInternalLocked(clip, intendingUid, intendingDeviceId, sourcePackage);
-                pushClipToHost(clip);
             }
+            // Push to the OpenFDE host OUTSIDE the clipboard lock and on the worker
+            // thread: the host bridge is a blocking Binder RPC that can stall whenever
+            // the Linux compositor/clipboard is busy, and running it while holding
+            // mLock (or on the caller's binder thread) would turn host latency/hangs
+            // into system-wide clipboard ANRs and UI jank.  The push is best-effort
+            // and must never block the setter for it; an unexpected host error is
+            // swallowed so it can never crash the worker thread (and with it
+            // system_server).
+            final ClipData clipData = clip;
+            mWorkerHandler.post(() -> {
+                try {
+                    pushClipToHost(clipData);
+                } catch (Exception e) {
+                    Slog.w(TAG, "Failed to push clip to OpenFDE host", e);
+                }
+            });
         }
 
         private void scheduleAutoClear(
@@ -711,6 +758,10 @@ public class ClipboardService extends SystemService {
                     || isDeviceLocked(intendingUserId, deviceId)) {
                 return null;
             }
+            // Snapshot the OpenFDE host clipboard BEFORE taking mLock: the host read is
+            // a blocking (but host-bounded) RPC that must never run inside the clipboard
+            // lock.  The snapshot is cached, so burst reads collapse to a single RPC.
+            final String hostPaste = getHostPasteSnapshot();
             synchronized (mLock) {
                 try {
                     addActiveOwnerLocked(intendingUid, intendingDeviceId, pkg);
@@ -733,7 +784,7 @@ public class ClipboardService extends SystemService {
                             clipboard.primaryClipUid, intendingUid, wasAccessShown);
                     scheduleAutoClear(userId, intendingUid, intendingDeviceId);
                 }
-                return computeEffectivePrimaryClipLocked(clipboard);
+                return computeEffectivePrimaryClipLocked(clipboard, hostPaste);
             }
         }
 
@@ -754,10 +805,11 @@ public class ClipboardService extends SystemService {
                     || isDeviceLocked(intendingUserId, deviceId)) {
                 return null;
             }
+            final String hostPaste = getHostPasteSnapshot();
             synchronized (mLock) {
                 Clipboard clipboard = getClipboardLocked(intendingUserId, intendingDeviceId);
                 if (clipboard != null) {
-                    ClipData effective = computeEffectivePrimaryClipLocked(clipboard);
+                    ClipData effective = computeEffectivePrimaryClipLocked(clipboard, hostPaste);
                     if (effective != null) {
                         return effective.getDescription();
                     }
@@ -790,8 +842,9 @@ public class ClipboardService extends SystemService {
                 }
             }
             // The OpenFDE host may hold the clipboard even when the local Android
-            // clipboard is empty (e.g. content copied from Linux).
-            String waydroidPaste = safeGetWaydroidClipboard();
+            // clipboard is empty (e.g. content copied from Linux).  Reads go through
+            // the cached snapshot so a slow host can never stall clipboard callers.
+            String waydroidPaste = getHostPasteSnapshot();
             if (!TextUtils.isEmpty(waydroidPaste)) {
                 Slog.d(TAG, "bella_waydroid hasPrimaryClip waydroidPaste " + waydroidPaste);
                 return true;
@@ -878,7 +931,7 @@ public class ClipboardService extends SystemService {
                 }
             }
             // Fall back to the OpenFDE host clipboard, but do not report files as text.
-            String waydroidPaste = safeGetWaydroidClipboard();
+            String waydroidPaste = getHostPasteSnapshot();
             if (!TextUtils.isEmpty(waydroidPaste)) {
                 return !android.openfde.Clipboard.isFileUriList(waydroidPaste);
             }
@@ -1844,7 +1897,7 @@ public class ClipboardService extends SystemService {
         if (waydroidClipboard == null || clip == null || clip.getItemCount() <= 0) {
             return;
         }
-        List<String> hostPaths = clipToHostPaths(clip);
+        List<String> hostPaths = clipToHostPaths(clip, true);
         if (hostPaths != null && !hostPaths.isEmpty()) {
             Slog.d(TAG, "bella_waydroid checkAndSetPrimaryClip file(s) " + hostPaths);
             waydroidClipboard.sendClipboardFiles(hostPaths);
@@ -1865,11 +1918,10 @@ public class ClipboardService extends SystemService {
      * returned as the local clip to preserve copy/move metadata (op type, source parent).
      */
     @GuardedBy("mLock")
-    private ClipData computeEffectivePrimaryClipLocked(Clipboard clipboard) {
+    private ClipData computeEffectivePrimaryClipLocked(Clipboard clipboard, String hostPaste) {
         if (waydroidClipboard == null || waydroidClipboard.getService() == null) {
             return clipboard.primaryClip;
         }
-        String hostPaste = safeGetWaydroidClipboard();
         if (TextUtils.isEmpty(hostPaste)) {
             return clipboard.primaryClip;
         }
@@ -1917,6 +1969,36 @@ public class ClipboardService extends SystemService {
     }
 
     /**
+     * Returns a coherent snapshot of the OpenFDE host clipboard and caches it for a
+     * short time, single-fighting concurrent readers so a burst collapses into at most
+     * one host RPC.
+     *
+     * <p>This is the ONLY place the host clipboard is read on behalf of the read
+     * paths (getPrimaryClip/getPrimaryClipDescription/hasPrimaryClip), and it is
+     * always called on a binder thread OUTSIDE the clipboard {@link #mLock}.  The
+     * dedicated {@code mHostPasteLock} (never {@code mLock}) is held only around the
+     * host query, so even while a host read is in flight no other clipboard client can
+     * be blocked system-wide, and the wait is bounded by the host-side subprocess
+     * timeout.  This makes the bridge incur no ANRs, no crashes and no steady-state
+     * overhead for uninterested callers.</p>
+     */
+    private String getHostPasteSnapshot() {
+        final long now = SystemClock.uptimeMillis();
+        synchronized (mHostPasteLock) {
+            if (now - mHostPasteTimestamp <= WAYDROID_HOST_PASTE_MAX_AGE_MILLIS) {
+                return mHostPaste;
+            }
+            // Cache is stale: perform a single host query while holding the dedicated
+            // (narrow) lock so concurrent readers share one RPC instead of each
+            // waiting on the host independently.
+            final String value = safeGetWaydroidClipboard();
+            mHostPaste = value;
+            mHostPasteTimestamp = SystemClock.uptimeMillis();
+            return value;
+        }
+    }
+
+    /**
      * Converts a single Android {@link Uri} (content:// document or file://) into a
      * Linux host filesystem path so the host can resolve it to a real file.
      *
@@ -1930,9 +2012,17 @@ public class ClipboardService extends SystemService {
      *   <li>{@code file://} URIs are assumed to already be host paths.</li>
      * </ul>
      *
+     * @param allowResolve when {@code true} (only ever called off the clipboard lock, e.g.
+     *     on the worker thread) the standard AOSP documents roots (MediaStore, Downloads)
+     *     are resolved to their on-disk path before mapping; when {@code false} only the
+     *     lock-free, purely local mappings above are used.
      * @return host path, or {@code null} when the uri cannot be mapped.
      */
     private String toHostPath(Uri uri) {
+        return toHostPath(uri, false);
+    }
+
+    private String toHostPath(Uri uri, boolean allowResolve) {
         if (uri == null) {
             return null;
         }
@@ -1973,14 +2063,181 @@ public class ClipboardService extends SystemService {
             }
             return docId.substring(slash);
         }
+        // Standard AOSP documents roots are resolved ONLY when explicitly allowed, i.e. off
+        // the clipboard lock: resolving goes over content-provider Binder queries which must
+        // never run while holding the (global) clipboard lock or on the setter's binder thread.
+        if (allowResolve) {
+            String containerPath = null;
+            if (MEDIA_DOC_AUTHORITY.equals(authority)) {
+                final String mediaId = mediaStoreIdFromDocId(docId);
+                if (mediaId != null) {
+                    containerPath = resolveMediaStorePath(mediaId);
+                }
+            } else if (DOWNLOADS_DOC_AUTHORITY.equals(authority)) {
+                containerPath = resolveDownloadsPath(docId);
+            }
+            if (containerPath != null) {
+                final String hostPath = containerPathToHostPath(containerPath);
+                if (hostPath != null) {
+                    return hostPath;
+                }
+            }
+            Slog.d(TAG, "bella_waydroid no host path for authority=" + authority
+                    + " docId=" + docId
+                    + (containerPath != null ? " (path outside primary volume)" : " (unresolved)"));
+        }
         return null;
+    }
+
+    /**
+     * Maps a container filesystem path (as read back from MediaStore/Downloads) to the
+     * Linux host path.  Files on the primary volume live at {@code /storage/emulated/0/...}
+     * (FUSE view of {@code /data/media/0/...}); the host only sees the container's
+     * {@code /data/media/0} directory, under {@code openfde.host_data_path}.  Anything
+     * outside the primary volume cannot be handed to the host this way.
+     */
+    private String containerPathToHostPath(String containerPath) {
+        if (containerPath == null) {
+            return null;
+        }
+        String rel = null;
+        if (containerPath.startsWith("/storage/emulated/0/")) {
+            rel = containerPath.substring("/storage/emulated/0/".length());
+        } else if (containerPath.startsWith("/data/media/0/")) {
+            rel = containerPath.substring("/data/media/0/".length());
+        }
+        if (rel == null || rel.isEmpty()) {
+            return null;
+        }
+        final String hostDataPath = SystemProperties.get(WAYDROID_HOST_DATA_PROPERTY);
+        if (TextUtils.isEmpty(hostDataPath)) {
+            Slog.w(TAG, "Waydroid host data path property missing for resolved external clip");
+            return null;
+        }
+        return hostDataPath + "/data/media/0/" + rel;
+    }
+
+    /**
+     * Extracts the MediaStore row id from a media-documents docId such as
+     * {@code image:123} / {@code video:123} / {@code audio:123} / {@code downloads:123}.
+     */
+    private String mediaStoreIdFromDocId(String docId) {
+        if (docId == null) {
+            return null;
+        }
+        final int colon = docId.lastIndexOf(':');
+        if (colon < 0 || colon == docId.length() - 1) {
+            return null;
+        }
+        final String tail = docId.substring(colon + 1);
+        for (int i = 0; i < tail.length(); i++) {
+            if (!Character.isDigit(tail.charAt(i))) {
+                return null;
+            }
+        }
+        return tail;
+    }
+
+    /**
+     * Reads the {@code _data} column for a MediaStore file row
+     * ({@code content://media/external/file/<id>}).
+     */
+    private String resolveMediaStorePath(String rawId) {
+        final int id;
+        try {
+            id = Integer.parseInt(rawId);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        final Uri fileUri = ContentUris.withAppendedId(
+                MediaStore.Files.getContentUri(MediaStore.VOLUME_EXTERNAL), id);
+        final String path = querySingleData(fileUri);
+        if (path == null) {
+            Slog.w(TAG, "bella_waydroid failed to resolve media store file id=" + id);
+        }
+        return path;
+    }
+
+    /**
+     * Resolves a Downloads-documents docId to a container file path.  Supports the
+     * documented forms: {@code raw:<path>} (already an absolute path), {@code msf:<id>}
+     * (MediaStore row) and {@code downloads/<id>} (DownloadsProvider row, falling back to
+     * MediaStore since the DownloadProvider table is often empty on modern builds).
+     */
+    private String resolveDownloadsPath(String docId) {
+        if (docId == null) {
+            return null;
+        }
+        String raw = stripTypePrefix(docId, "raw");
+        if (raw != null && raw.startsWith("/")) {
+            return raw;
+        }
+        String idPart = stripTypePrefix(docId, "msf");
+        if (idPart == null) {
+            idPart = stripTypePrefix(docId, "downloads");
+        }
+        if (idPart == null || idPart.isEmpty()) {
+            return null;
+        }
+        final int id;
+        try {
+            id = Integer.parseInt(idPart);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+        final Uri downloadUri = ContentUris.withAppendedId(
+                Uri.parse("content://downloads/my_downloads"), id);
+        final String fromDownloads = querySingleData(downloadUri);
+        if (fromDownloads != null) {
+            return fromDownloads;
+        }
+        return resolveMediaStorePath(idPart);
+    }
+
+    /**
+     * Awaits a single {@code _data} value, tolerating missing rows / permissions.
+     */
+    private String querySingleData(Uri uri) {
+        final String[] projection = { MediaStore.Files.FileColumns.DATA };
+        try (Cursor cursor = getContext().getContentResolver().query(
+                uri, projection, null, null, null)) {
+            if (cursor != null && cursor.moveToFirst()) {
+                return cursor.getString(0);
+            }
+        } catch (Exception e) {
+            Slog.w(TAG, "bella_waydroid query path failed for " + uri, e);
+        }
+        return null;
+    }
+
+    /**
+     * Strips {@code prefix} followed by an optional {@code ':'}/{@code '/'} separator,
+     * returning {@code null} when {@code value} does not start with the prefix.
+     */
+    private static String stripTypePrefix(String value, String prefix) {
+        if (value == null || !value.startsWith(prefix)) {
+            return null;
+        }
+        int index = prefix.length();
+        if (index < value.length()
+                && (value.charAt(index) == ':' || value.charAt(index) == '/')) {
+            index++;
+        }
+        return value.substring(index);
     }
 
     /**
      * Returns the Linux host paths represented by a file ClipData, or {@code null} when
      * the clip is not (entirely) a file list (e.g. it contains plain text).
+     *
+     * @param allowResolve whether unresolved content:// documents may be resolved through
+     *     content providers (only safe off the clipboard lock, see {@link #toHostPath}).
      */
     private List<String> clipToHostPaths(ClipData clip) {
+        return clipToHostPaths(clip, false);
+    }
+
+    private List<String> clipToHostPaths(ClipData clip, boolean allowResolve) {
         if (clip == null || clip.getItemCount() <= 0) {
             return null;
         }
@@ -1994,7 +2251,7 @@ public class ClipboardService extends SystemService {
             if (item.getText() != null) {
                 return null;
             }
-            String hostPath = toHostPath(item.getUri());
+            String hostPath = toHostPath(item.getUri(), allowResolve);
             if (hostPath == null) {
                 return null;
             }
