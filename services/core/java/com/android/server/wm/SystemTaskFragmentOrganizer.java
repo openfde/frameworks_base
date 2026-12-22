@@ -705,6 +705,7 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
             switch (change.getType()) {
                 case TYPE_TASK_FRAGMENT_APPEARED:
                     updateTaskFragmentInfo(info);
+                    trimSecondaryActivitiesIfNeeded(wct, info, taskId);
                     break;
                 case TYPE_TASK_FRAGMENT_INFO_CHANGED:
                     updateTaskFragmentInfo(info);
@@ -805,7 +806,57 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
             }
             return;
         }
+        trimSecondaryActivitiesIfNeeded(wct, taskFragmentInfo, taskId);
         pauseLeftIfNeed(taskFragmentInfo, taskId);
+    }
+
+    /**
+     * Trims the oldest activities from the additional (right) window when its stack depth exceeds
+     * the configured maximum ({@link ParallelWorldConfig#PROP_MAX_SECONDARY_ACTIVITIES}).
+     *
+     * <p>Reads the live {@link TaskFragment} children under the global lock rather than
+     * {@link TaskFragmentInfo#getActivities()}, because {@code TaskFragmentInfo} only exposes
+     * activities belonging to the organizer's owner process whereas an app may launch additional
+     * pages in a secondary process.
+     */
+    private void trimSecondaryActivitiesIfNeeded(@NonNull WindowContainerTransaction wct,
+            @Nullable TaskFragmentInfo taskFragmentInfo, int taskId) {
+        if (taskFragmentInfo == null) {
+            return;
+        }
+        final IBinder rightToken = mRightFragments.get(taskId);
+        if (rightToken == null || !rightToken.equals(taskFragmentInfo.getFragmentToken())) {
+            return;
+        }
+        final int maxActivities = ParallelWorldConfig.get().getMaxSecondaryActivities();
+        if (maxActivities <= 0 || taskFragmentInfo.getRunningActivityCount() <= maxActivities) {
+            return;
+        }
+        final List<IBinder> toFinish = new ArrayList<>();
+        synchronized (mAtmService.mGlobalLock) {
+            final TaskFragment rightFragment = getTaskFragment(taskFragmentInfo);
+            if (rightFragment == null || !rightFragment.isAttached()
+                    || rightFragment.isRemovalRequested()) {
+                return;
+            }
+            final List<ActivityRecord> running = new ArrayList<>();
+            rightFragment.forAllActivities(activity -> {
+                if (!activity.finishing) {
+                    running.add(activity);
+                }
+            }, false /* traverseTopToBottom */);
+            final int excess = running.size() - maxActivities;
+            for (int i = 0; i < excess; i++) {
+                final ActivityRecord activity = running.get(i);
+                toFinish.add(activity.token);
+                Slog.d(TAG, "trimSecondaryActivitiesIfNeeded: task=" + taskId
+                        + " finishing oldest secondary activity " + activity
+                        + " (count=" + running.size() + " max=" + maxActivities + ")");
+            }
+        }
+        for (IBinder activityToken : toFinish) {
+            wct.finishActivity(activityToken);
+        }
     }
 
     void pauseLeftIfNeed(IBinder leftToken) {
