@@ -61,6 +61,14 @@ public final class ParallelWorldConfig {
     private static final String PROP_ENABLED = "persist.sys.fde.parallel_world";
     /** System property that selects how the main window is paused, see {@link #PAUSE_MODE_LEGACY}. */
     public static final String PROP_PAUSE_MODE = "persist.sys.fde.parallel_world.pause_mode";
+    /**
+     * System property that limits the number of activities stacked in the additional (right)
+     * window. Values {@code <= 0} disable the limit; defaults to
+     * {@link #DEFAULT_MAX_SECONDARY_ACTIVITIES}.
+     */
+    public static final String PROP_MAX_SECONDARY_ACTIVITIES =
+            "persist.sys.fde.parallel_world.max_secondary_activities";
+    private static final int DEFAULT_MAX_SECONDARY_ACTIVITIES = 3;
     /** Pause the main window with the legacy pause/resume cycle. */
     public static final String PAUSE_MODE_LEGACY = "legacy";
     /** Pause the main window through {@link TaskFragment#startPausing}. */
@@ -122,6 +130,15 @@ public final class ParallelWorldConfig {
     public boolean isTaskFragmentPauseMode() {
         return PAUSE_MODE_TASK_FRAGMENT.equals(
                 SystemProperties.get(PROP_PAUSE_MODE, PAUSE_MODE_LEGACY));
+    }
+
+    /**
+     * Maximum number of activities allowed to stack in the additional (right) window, or
+     * {@code 0} when unlimited.
+     */
+    public int getMaxSecondaryActivities() {
+        return Math.max(0, SystemProperties.getInt(
+                PROP_MAX_SECONDARY_ACTIVITIES, DEFAULT_MAX_SECONDARY_ACTIVITIES));
     }
 
     /**
@@ -441,7 +458,8 @@ public final class ParallelWorldConfig {
     public void dump(PrintWriter pw, Context context) {
         pw.println("Parallel world (FDE magic window):");
         pw.println("  enabled=" + isEnabled()
-                + " pauseMode=" + SystemProperties.get(PROP_PAUSE_MODE, PAUSE_MODE_LEGACY));
+                + " pauseMode=" + SystemProperties.get(PROP_PAUSE_MODE, PAUSE_MODE_LEGACY)
+                + " maxSecondaryActivities=" + getMaxSecondaryActivities());
         synchronized (mPackages) {
             if (mPackages.isEmpty()) {
                 pw.println("  (no package configured in the device config)");
