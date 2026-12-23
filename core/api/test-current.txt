@@ -535,6 +535,7 @@ package android.app {
     method @Nullable public android.graphics.Rect getAppBounds();
     method @NonNull public android.graphics.Rect getBounds();
     method public int getDisplayRotation();
+    method public int getDisplayWindowingMode();
     method @NonNull public android.graphics.Rect getMaxBounds();
     method public int getRotation();
     method public int getWindowingMode();

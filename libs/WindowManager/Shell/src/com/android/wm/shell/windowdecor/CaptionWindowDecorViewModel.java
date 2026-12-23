@@ -314,8 +314,12 @@ public class CaptionWindowDecorViewModel implements WindowDecorViewModel, FocusT
         final DisplayAreaInfo rootDisplayAreaInfo =
                 mRootTaskDisplayAreaOrganizer.getDisplayAreaInfo(taskInfo.displayId);
         if (rootDisplayAreaInfo != null) {
-            return rootDisplayAreaInfo.configuration.windowConfiguration.getWindowingMode()
-                    == WINDOWING_MODE_FREEFORM;
+            final android.app.WindowConfiguration wc =
+                    rootDisplayAreaInfo.configuration.windowConfiguration;
+            // A task that stays fullscreen on a freeform/desktop display still gets a caption as
+            // long as the display itself is in (or reports) freeform windowing mode.
+            return wc.getWindowingMode() == WINDOWING_MODE_FREEFORM
+                    || wc.getDisplayWindowingMode() == WINDOWING_MODE_FREEFORM;
         }
 
         // It is possible that the rootDisplayAreaInfo is null when a task appears soon enough after

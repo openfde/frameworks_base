@@ -7747,6 +7747,28 @@ final class ActivityRecord extends WindowToken {
                 .getCompatScaleIfAvailable(ActivityRecord.super::getCompatScale);
     }
 
+    /**
+     * @return {@code true} if this activity must be told through
+     *         {@link android.app.WindowConfiguration#getDisplayWindowingMode()} that its display is
+     *         running a freeform/desktop session even though the activity itself stays fullscreen.
+     *         Matches WPS Writer's multi-activity windows which otherwise never enter freeform and
+     *         keep rendering the phone layout.
+     */
+    boolean shouldReportFreeformDisplayWindowingMode() {
+        // Restrict to the WPS Office package; the multi-activity writer windows are the ones that
+        // miss the desktop mode.
+        if (!"cn.wps.moffice_eng".equals(packageName)) {
+            return false;
+        }
+        final String activityName = info != null ? info.name : null;
+        if (activityName == null) {
+            return false;
+        }
+        // cn.wps.moffice.writer.multiactivity.Writer1 (and sibling multi-activity writer windows).
+        // Add more components here when needed.
+        return activityName.startsWith("cn.wps.moffice.writer.multiactivity.");
+    }
+
     @Override
     void resolveOverrideConfiguration(Configuration newParentConfiguration) {
         final AppCompatSizeCompatModePolicy scmPolicy =
@@ -7760,6 +7782,29 @@ final class ActivityRecord extends WindowToken {
 
         super.resolveOverrideConfiguration(newParentConfiguration);
         final Configuration resolvedConfig = getResolvedOverrideConfiguration();
+
+        // FDE: Some apps (e.g. WPS Writer multi-activity) refuse to float and are therefore kept
+        // fullscreen by the window manager, which makes them miss the desktop/freeform session and
+        // fall back to the phone UI. Report the *display* windowing mode separately so the app can
+        // still detect that it is being shown on a freeform desktop and pick the right presentation.
+        // Only apply the presentation-only override while the activity still runs fullscreen. Once
+        // the task launches genuinely freeform (TaskDisplayArea.getOrCreateRootTask), let the real
+        // freeform configuration drive the window.
+        if (shouldReportFreeformDisplayWindowingMode()
+                && resolvedConfig.windowConfiguration.getWindowingMode() != WINDOWING_MODE_FREEFORM) {
+            resolvedConfig.windowConfiguration.setDisplayWindowingMode(WINDOWING_MODE_FREEFORM);
+            // Report the desktop work area as the app bounds as well: display size minus the bottom
+            // dock, so the app lays its content out above the desktop taskbar instead of edge to
+            // edge under it. Matches the reference desktops build (mAppBounds=[0,0][1920,1012]).
+            final DisplayContent displayToUse = getDisplayContent();
+            if (displayToUse != null) {
+                final DisplayPolicy.DecorInsets.Info decor = displayToUse.getDisplayPolicy()
+                        .getDecorInsetsInfo(displayToUse.getRotation(),
+                                displayToUse.getDisplayInfo().logicalWidth,
+                                displayToUse.getDisplayInfo().logicalHeight);
+                resolvedConfig.windowConfiguration.setAppBounds(decor.mOverrideNonDecorFrame);
+            }
+        }
 
         applyLocaleOverrideIfNeeded(resolvedConfig);
 

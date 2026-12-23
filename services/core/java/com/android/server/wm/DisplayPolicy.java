@@ -1542,6 +1542,22 @@ public class DisplayPolicy {
                 win.getBounds(), win.getWindowingMode(), requestedWidth, requestedHeight,
                 win.getRequestedVisibleTypes(), win.mGlobalScale, sTmpClientFrames);
 
+        // FDE: WPS Writer multi-activity windows are kept fullscreen by the app but must present
+        // like windows on a freeform/desktop display. Shrink the window frame by the top status bar
+        // and the bottom dock/taskbar so the surface never extends under the system bars.
+        // Skip once the window is genuinely freeform: its frame is already its freeform bounds
+        // within the desk work area, so inset it again would shrink it. Only presentation mode
+        // (fullscreen task reporting a freeform display) needs the inset.
+        if (attached == null && win.mActivityRecord != null
+                && win.mActivityRecord.shouldReportFreeformDisplayWindowingMode()
+                && win.getWindowingMode() != WINDOWING_MODE_FREEFORM) {
+            final DecorInsets.Info insetsInfo = getDecorInsetsInfo(displayFrames.mRotation,
+                    displayFrames.mWidth, displayFrames.mHeight);
+            sTmpClientFrames.frame.inset(insetsInfo.mOverrideConfigInsets.left,
+                    insetsInfo.mOverrideConfigInsets.top, insetsInfo.mOverrideConfigInsets.right,
+                    insetsInfo.mOverrideConfigInsets.bottom);
+        }
+
         win.setFrames(sTmpClientFrames, requestedWidth, win.mRequestedHeight);
     }
 

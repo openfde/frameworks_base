@@ -892,6 +892,16 @@ final class TaskDisplayArea extends DisplayArea<WindowContainer> {
             // options.
             windowingMode = options.getLaunchWindowingMode();
         }
+        // FDE: WPS Writer's multi-activity windows must default to freeform launches. Without this,
+        // a new task for them stays UNDEFINED (the display is not configured for freeform and the
+        // desktop launch-params modifier skips task==null launches without an explicit freeform
+        // option), so a fresh fullscreen root task is created on the display instead of the freeform
+        // desk. Resolve them to WINDOWING_MODE_FREEFORM here so they are placed in the existing
+        // freeform desk root task. (validateWindowingMode drops it back to UNDEFINED for the
+        // (hypothetical) case the activity cannot run freeform.)
+        if (r != null && r.shouldReportFreeformDisplayWindowingMode()) {
+            windowingMode = WINDOWING_MODE_FREEFORM;
+        }
         // Validate that our desired windowingMode will work under the current conditions.
         // UNDEFINED windowing mode is a valid result and means that the new root task will inherit
         // it's display's windowing mode.

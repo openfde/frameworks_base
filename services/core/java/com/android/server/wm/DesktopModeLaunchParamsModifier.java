@@ -133,7 +133,7 @@ class DesktopModeLaunchParamsModifier extends DefaultLaunchParamsModifier {
                         activity.mActivityComponent, activity.isNoDisplay(),
                         !activity.occludesParent(), /* numActivities */ 1, activity.mUserId,
                         activity.info, activity.getActivityType())) {
-                    appendLog("activity exempt from desktop, launching in fullscreen");
+                    appendLog("activity exempt from desktop, launching in fullscreen 1");
                     outParams.mWindowingMode = WINDOWING_MODE_FULLSCREEN;
                     return RESULT_DONE;
                 }
@@ -169,7 +169,7 @@ class DesktopModeLaunchParamsModifier extends DefaultLaunchParamsModifier {
                         !activity.occludesParent(), /* numActivities */ 1, activity.mUserId,
                         activity.info, activity.getActivityType())
                         && !isExplicitlyRequestingFreeform(options)) {
-                    appendLog("activity exempt from desktop, launching in fullscreen");
+                    appendLog("activity exempt from desktop, launching in fullscreen 2");
                     outParams.mWindowingMode = WINDOWING_MODE_FULLSCREEN;
                     return RESULT_DONE;
                 }
@@ -250,8 +250,8 @@ class DesktopModeLaunchParamsModifier extends DefaultLaunchParamsModifier {
                     isActivityStackTransparent, numActivities.get(), task.getUserId(),
                     targetActivity.info, targetActivity.getActivityType())
                     && !isExplicitlyRequestingFreeform(options)) {
-                appendLog("activity exempt from desktop, launching in fullscreen");
-                outParams.mWindowingMode = WINDOWING_MODE_FULLSCREEN;
+                appendLog("activity exempt from desktop, launching in fullscreen 3");
+                outParams.mWindowingMode = WINDOWING_MODE_FREEFORM;
                 return RESULT_DONE;
             }
             if (mDesktopModeCompatPolicy.isPackageLaunchInFullscreen(

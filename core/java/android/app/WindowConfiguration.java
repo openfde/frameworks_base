@@ -118,6 +118,18 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
     @WindowingMode
     private int mWindowingMode = WINDOWING_MODE_UNDEFINED;
 
+    /**
+     * The windowing mode of the display surface this configuration is shown on, decoupled from
+     * {@link #mWindowingMode}.
+     *
+     * <p>When a desktop/freeform session is hosted on a display that also has to show some
+     * activities fullscreen (e.g. an app that refuses to float), those windows keep their own
+     * {@link #mWindowingMode} (fullscreen) while {@link #mDisplayWindowingMode} tells them the
+     * display still is a freeform one, so apps like WPS Writer can pick the desktop presentation.
+     */
+    @WindowingMode
+    private int mDisplayWindowingMode = WINDOWING_MODE_UNDEFINED;
+
     /** Windowing mode is currently not defined. */
     public static final int WINDOWING_MODE_UNDEFINED = 0;
     /** Occupies the full area of the screen or the parent container. */
@@ -204,6 +216,9 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
     /** Bit that indicates that the {@link #mWindowingMode} changed.
      * @hide */
     public static final int WINDOW_CONFIG_WINDOWING_MODE = 1 << 3;
+    /** Bit that indicates that the {@link #mDisplayWindowingMode} changed.
+     * @hide */
+    public static final int WINDOW_CONFIG_DISPLAY_WINDOWING_MODE = 1 << 8;
     /** Bit that indicates that the {@link #mActivityType} changed.
      * @hide */
     public static final int WINDOW_CONFIG_ACTIVITY_TYPE = 1 << 4;
@@ -223,6 +238,7 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
             WINDOW_CONFIG_APP_BOUNDS,
             WINDOW_CONFIG_MAX_BOUNDS,
             WINDOW_CONFIG_WINDOWING_MODE,
+            WINDOW_CONFIG_DISPLAY_WINDOWING_MODE,
             WINDOW_CONFIG_ACTIVITY_TYPE,
             WINDOW_CONFIG_ALWAYS_ON_TOP,
             WINDOW_CONFIG_ROTATION,
@@ -250,6 +266,7 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
         dest.writeInt(mGeometrySource);
         mMaxBounds.writeToParcel(dest, flags);
         dest.writeInt(mWindowingMode);
+        dest.writeInt(mDisplayWindowingMode);
         dest.writeInt(mActivityType);
         dest.writeInt(mAlwaysOnTop);
         dest.writeInt(mRotation);
@@ -264,6 +281,7 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
         mGeometrySource = source.readInt();
         mMaxBounds.readFromParcel(source);
         mWindowingMode = source.readInt();
+        mDisplayWindowingMode = source.readInt();
         mActivityType = source.readInt();
         mAlwaysOnTop = source.readInt();
         mRotation = source.readInt();
@@ -430,6 +448,25 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
         return mWindowingMode;
     }
 
+    /**
+     * Sets the windowing mode of the display this configuration is presented on, decoupled
+     * from {@link #mWindowingMode}. See {@link #mDisplayWindowingMode}.
+     * @hide Used internally by the window manager server.
+     */
+    public void setDisplayWindowingMode(@WindowingMode int displayWindowingMode) {
+        mDisplayWindowingMode = displayWindowingMode;
+    }
+
+    /**
+     * Returns the windowing mode of the display this configuration is presented on.
+     * This can differ from {@link #getWindowingMode()} when the app is forced fullscreen on a
+     * freeform/desktop display, letting the app detect the desktop session.
+     */
+    @WindowingMode
+    public int getDisplayWindowingMode() {
+        return mDisplayWindowingMode;
+    }
+
     public void setActivityType(@ActivityType int activityType) {
         if (mActivityType == activityType) {
             return;
@@ -458,6 +495,7 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
         setMaxBounds(other.mMaxBounds);
         setDisplayRotation(other.mDisplayRotation);
         setWindowingMode(other.mWindowingMode);
+        setDisplayWindowingMode(other.mDisplayWindowingMode);
         setActivityType(other.mActivityType);
         setAlwaysOnTop(other.mAlwaysOnTop);
         setRotation(other.mRotation);
@@ -481,6 +519,7 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
         setMaxBounds(null);
         setDisplayRotation(ROTATION_UNDEFINED);
         setWindowingMode(WINDOWING_MODE_UNDEFINED);
+        setDisplayWindowingMode(WINDOWING_MODE_UNDEFINED);
         setActivityType(ACTIVITY_TYPE_UNDEFINED);
         setAlwaysOnTop(ALWAYS_ON_TOP_UNDEFINED);
         setRotation(ROTATION_UNDEFINED);
@@ -548,6 +587,11 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
             changed |= WINDOW_CONFIG_WINDOWING_MODE;
             setWindowingMode(delta.mWindowingMode);
         }
+        if (delta.mDisplayWindowingMode != WINDOWING_MODE_UNDEFINED
+                && mDisplayWindowingMode != delta.mDisplayWindowingMode) {
+            changed |= WINDOW_CONFIG_DISPLAY_WINDOWING_MODE;
+            setDisplayWindowingMode(delta.mDisplayWindowingMode);
+        }
         if (delta.mActivityType != ACTIVITY_TYPE_UNDEFINED
                 && mActivityType != delta.mActivityType) {
             changed |= WINDOW_CONFIG_ACTIVITY_TYPE;
@@ -586,6 +630,9 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
         }
         if ((mask & WINDOW_CONFIG_WINDOWING_MODE) != 0) {
             setWindowingMode(delta.mWindowingMode);
+        }
+        if ((mask & WINDOW_CONFIG_DISPLAY_WINDOWING_MODE) != 0) {
+            setDisplayWindowingMode(delta.mDisplayWindowingMode);
         }
         if ((mask & WINDOW_CONFIG_ACTIVITY_TYPE) != 0) {
             setActivityType(delta.mActivityType);
@@ -634,6 +681,11 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
         if ((compareUndefined || other.mWindowingMode != WINDOWING_MODE_UNDEFINED)
                 && mWindowingMode != other.mWindowingMode) {
             changes |= WINDOW_CONFIG_WINDOWING_MODE;
+        }
+
+        if ((compareUndefined || other.mDisplayWindowingMode != WINDOWING_MODE_UNDEFINED)
+                && mDisplayWindowingMode != other.mDisplayWindowingMode) {
+            changes |= WINDOW_CONFIG_DISPLAY_WINDOWING_MODE;
         }
 
         if ((compareUndefined || other.mActivityType != ACTIVITY_TYPE_UNDEFINED)
@@ -697,6 +749,8 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
 
         n = mWindowingMode - that.mWindowingMode;
         if (n != 0) return n;
+        n = mDisplayWindowingMode - that.mDisplayWindowingMode;
+        if (n != 0) return n;
         n = mActivityType - that.mActivityType;
         if (n != 0) return n;
         n = mAlwaysOnTop - that.mAlwaysOnTop;
@@ -730,6 +784,7 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
         result = 31 * result + Objects.hashCode(mBounds);
         result = 31 * result + Objects.hashCode(mMaxBounds);
         result = 31 * result + mWindowingMode;
+        result = 31 * result + mDisplayWindowingMode;
         result = 31 * result + mActivityType;
         result = 31 * result + mAlwaysOnTop;
         result = 31 * result + mRotation;
@@ -746,6 +801,7 @@ public class WindowConfiguration implements Parcelable, Comparable<WindowConfigu
                 + " mDisplayRotation=" + (mRotation == ROTATION_UNDEFINED
                         ? "undefined" : rotationToString(mDisplayRotation))
                 + " mWindowingMode=" + windowingModeToString(mWindowingMode)
+                + " mDisplayWindowingMode=" + windowingModeToString(mDisplayWindowingMode)
                 + " mActivityType=" + activityTypeToString(mActivityType)
                 + " mAlwaysOnTop=" + alwaysOnTopToString(mAlwaysOnTop)
                 + " mRotation=" + (mRotation == ROTATION_UNDEFINED
