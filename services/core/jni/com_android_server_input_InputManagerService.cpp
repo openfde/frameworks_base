@@ -152,6 +152,7 @@ static struct {
     jmethodID getDeviceAlias;
     jmethodID getTouchCalibrationForInputDevice;
     jmethodID notifyDropWindow;
+    jmethodID notifyHoverWindowChanged;
     jmethodID getParentSurfaceForPointers;
 } gServiceClassInfo;
 
@@ -484,6 +485,8 @@ public:
     void onPointerDownOutsideFocus(const sp<IBinder>& touchedToken) override;
     void setPointerCapture(const PointerCaptureRequest& request) override;
     void notifyDropWindow(const sp<IBinder>& token, vec2 location, vec2 rawLocation) override;
+    void notifyHoverWindowChanged(const std::string& packageName,
+                                  ui::LogicalDisplayId displayId) override;
     void notifyDeviceInteraction(int32_t deviceId, nsecs_t timestamp,
                                  const std::set<gui::Uid>& uids) override;
     void notifyFocusedDisplayChanged(ui::LogicalDisplayId displayId) override;
@@ -1443,6 +1446,30 @@ void NativeInputManager::notifyDropWindow(const sp<IBinder>& token, vec2 locatio
     env->CallVoidMethod(mServiceObj, gServiceClassInfo.notifyDropWindow, tokenObj, location.x,
                         location.y, rawLocation.x, rawLocation.y);
     checkAndClearExceptionFromCallback(env, "notifyDropWindow");
+}
+
+void NativeInputManager::notifyHoverWindowChanged(const std::string& packageName,
+                                                  ui::LogicalDisplayId displayId) {
+    JNIEnv* env = jniEnv();
+    ScopedLocalFrame localFrame(env);
+    jmethodID mid = gServiceClassInfo.notifyHoverWindowChanged;
+    if (mid == nullptr) {
+        // Recover from a stale cached id (e.g. incremental build where the Java method
+        // exists but was not resolved at registration); never abort system_server.
+        jclass clazz = env->GetObjectClass(mServiceObj);
+        mid = env->GetMethodID(clazz, "notifyHoverWindowChanged", "(Ljava/lang/String;I)V");
+        env->DeleteLocalRef(clazz);
+        if (mid == nullptr) {
+            ALOGW("notifyHoverWindowChanged: Java method not found, skipping");
+            checkAndClearExceptionFromCallback(env, "notifyHoverWindowChanged");
+            return;
+        }
+        gServiceClassInfo.notifyHoverWindowChanged = mid;
+    }
+    ScopedLocalRef<jstring> pkgObj(env, env->NewStringUTF(packageName.c_str()));
+    env->CallVoidMethod(mServiceObj, mid, pkgObj.get(),
+                        static_cast<jint>(displayId.val()));
+    checkAndClearExceptionFromCallback(env, "notifyHoverWindowChanged");
 }
 
 void NativeInputManager::notifyDeviceInteraction(int32_t deviceId, nsecs_t timestamp,
@@ -3916,6 +3943,8 @@ int register_android_server_InputManager(JNIEnv* env) {
             "notifyFocusChanged", "(Landroid/os/IBinder;Landroid/os/IBinder;)V");
     GET_METHOD_ID(gServiceClassInfo.notifyDropWindow, clazz, "notifyDropWindow",
                   "(Landroid/os/IBinder;FFFF)V");
+    GET_METHOD_ID(gServiceClassInfo.notifyHoverWindowChanged, clazz,
+                  "notifyHoverWindowChanged", "(Ljava/lang/String;I)V");
 
     GET_METHOD_ID(gServiceClassInfo.notifySensorEvent, clazz, "notifySensorEvent", "(IIIJ[F)V");
 
