@@ -2645,7 +2645,7 @@ public class PhoneWindow extends Window implements MenuBuilder.Callback {
             }
         }
 
-        mIsTranslucent = a.getBoolean(R.styleable.Window_windowIsTranslucent, false);
+        mIsTranslucent = false ;//a.getBoolean(R.styleable.Window_windowIsTranslucent, false);
 
         final Context context = getContext();
         final int targetSdk = context.getApplicationInfo().targetSdkVersion;

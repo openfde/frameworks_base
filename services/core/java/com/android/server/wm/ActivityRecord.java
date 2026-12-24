@@ -2320,7 +2320,7 @@ final class ActivityRecord extends WindowToken {
             // see that.
             return false;
         }
-        final boolean windowIsTranslucent = style.isTranslucent();
+        final boolean windowIsTranslucent = false ;//style.isTranslucent();
         final boolean windowIsFloating = style.isFloating();
         final boolean windowShowWallpaper = style.showWallpaper();
         final boolean windowDisableStarting = style.disablePreview();
@@ -9875,9 +9875,9 @@ final class ActivityRecord extends WindowToken {
 
         WindowStyle(TypedArray array) {
             int flags = 0;
-            if (array.getBoolean(R.styleable.Window_windowIsTranslucent, false)) {
-                flags |= FLAG_IS_TRANSLUCENT;
-            }
+//            if (array.getBoolean(R.styleable.Window_windowIsTranslucent, false)) {
+//                flags |= FLAG_IS_TRANSLUCENT;
+//            }
             if (array.getBoolean(R.styleable.Window_windowIsFloating, false)) {
                 flags |= FLAG_IS_FLOATING;
             }

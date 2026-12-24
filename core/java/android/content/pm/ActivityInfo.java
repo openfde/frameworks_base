@@ -2405,9 +2405,7 @@ public class ActivityInfo extends ComponentInfo implements Parcelable {
     @UnsupportedAppUsage
     @TestApi
     public static boolean isTranslucentOrFloating(TypedArray attributes) {
-        final boolean isTranslucent =
-                attributes.getBoolean(com.android.internal.R.styleable.Window_windowIsTranslucent,
-                        false);
+        final boolean isTranslucent = false; //attributes.getBoolean(com.android.internal.R.styleable.Window_windowIsTranslucent, false);
         final boolean isFloating =
                 attributes.getBoolean(com.android.internal.R.styleable.Window_windowIsFloating,
                         false);
