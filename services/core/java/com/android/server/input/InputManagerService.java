@@ -157,6 +157,7 @@ import com.android.internal.policy.IShortcutService;
 import com.android.internal.protolog.ProtoLog;
 import com.android.internal.protolog.ProtoLogGroup;
 import com.android.internal.protolog.common.IProtoLogGroup;
+import com.android.internal.util.CompatibleConfig;
 import com.android.internal.util.DumpUtils;
 import com.android.internal.util.Preconditions;
 import com.android.server.DisplayThread;
@@ -3222,6 +3223,51 @@ public class InputManagerService extends IInputManager.Stub
     private void notifyDropWindow(IBinder token, float windowX, float windowY, float displayX,
             float displayY) {
         mWindowManagerCallbacks.notifyDropWindow(token, windowX, windowY, displayX, displayY);
+    }
+
+    // Native callback: mouse hover entered a new application window (dispatcher thread,
+    // mLock already released). Move to the display handler before touching SystemProperties.
+    @SuppressWarnings("unused")
+    private void notifyHoverWindowChanged(String packageName, int displayId) {
+        mHandler.post(() -> updateClickAsTouchForHover(packageName, displayId));
+    }
+
+    // Last application package for which the hover policy was applied (dedup).
+    private String mLastHoverAppliedPackage = "";
+    // Hardcoded package that must use native mouse clicks instead of simulated touch.
+    private static final String PACKAGE_NO_SIMULATED_TOUCH_LAUNCHER = "com.android.launcher3";
+
+    private void updateClickAsTouchForHover(String packageName, int displayId) {
+        // Native maps a null InputWindowHandle.packageName to the literal "<null>".
+        // Windows without a valid package name must neither query the config nor
+        // change the simulated-touch property.
+        if (packageName == null || packageName.isEmpty() || "<null>".equals(packageName)) {
+            return;
+        }
+        if (!"1".equals(SystemProperties.get("fde.boot_completed", "0"))) {
+            return;
+        }
+        if (packageName.equals(mLastHoverAppliedPackage)) {
+            return;
+        }
+        mLastHoverAppliedPackage = packageName;
+
+        final boolean clickAsTouch;
+        if (PACKAGE_NO_SIMULATED_TOUCH_LAUNCHER.equals(packageName)) {
+            clickAsTouch = false;
+        } else {
+            final String cfg = CompatibleConfig.queryStringValueData(
+                    mContext, "isTurnOffSimulatedTouch", packageName);
+            clickAsTouch = !"true".equals(cfg);
+        }
+        final String cur = SystemProperties.get("fde.click_as_touch", "true");
+        if (!cur.equals(String.valueOf(clickAsTouch))) {
+            SystemProperties.set("fde.click_as_touch", String.valueOf(clickAsTouch));
+            Slog.d(TAG, "hover window=" + packageName + " display=" + displayId
+                    + " set click_as_touch=" + clickAsTouch);
+        }
+        Slog.d(TAG, "hover mLastHoverAppliedPackage=" + mLastHoverAppliedPackage + " display=" + displayId
+                    + " fde.click_as_touch=" + clickAsTouch);
     }
 
     // Native callback.
