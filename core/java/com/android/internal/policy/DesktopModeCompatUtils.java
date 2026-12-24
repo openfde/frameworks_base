@@ -26,6 +26,7 @@ import android.annotation.Nullable;
 import android.app.ActivityThread;
 import android.app.Application;
 import android.app.WindowConfiguration;
+import android.app.compat.CompatChanges;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -244,6 +245,11 @@ public final class DesktopModeCompatUtils {
 
     /**
      * Whether the Phase 1 split-caption model is enabled for this app process.
+     *
+     * <p>Automatically disabled when WMS already excludes the desktop caption bar from the app's
+     * bounds ({@link ActivityInfo#OVERRIDE_EXCLUDE_CAPTION_INSETS_FROM_APP_BOUNDS}), because the
+     * window starts below the caption bar and {@code status_bar_height} must fall back to the
+     * replacement value to avoid a top gap.
      */
     public static boolean isCaptionInsetSplitEnabled() {
         final boolean appProcess = Process.myUid() >= Process.FIRST_APPLICATION_UID;
@@ -251,7 +257,9 @@ public final class DesktopModeCompatUtils {
             logSwitches();
         }
         return appProcess
-                && SystemProperties.getBoolean(PROP_CAPTION_INSET_SPLIT, true);
+                && SystemProperties.getBoolean(PROP_CAPTION_INSET_SPLIT, true)
+                && !CompatChanges.isChangeEnabled(
+                        ActivityInfo.OVERRIDE_EXCLUDE_CAPTION_INSETS_FROM_APP_BOUNDS);
     }
 
     /**
@@ -331,10 +339,14 @@ public final class DesktopModeCompatUtils {
         final Application app = ActivityThread.currentApplication();
         final int targetSdk = (app != null && app.getApplicationInfo() != null)
                 ? app.getApplicationInfo().targetSdkVersion : -1;
+        final boolean splitProp = SystemProperties.getBoolean(PROP_CAPTION_INSET_SPLIT, true);
+        final boolean exclCap = CompatChanges.isChangeEnabled(
+                ActivityInfo.OVERRIDE_EXCLUDE_CAPTION_INSETS_FROM_APP_BOUNDS);
         final String msg = "[SWITCH] proc=" + ActivityThread.currentProcessName()
                 + " uid=" + Process.myUid()
                 + " targetSdk=" + targetSdk
-                + " split=" + SystemProperties.getBoolean(PROP_CAPTION_INSET_SPLIT, true)
+                + " split=" + (splitProp && !exclCap)
+                + " exclCap=" + exclCap
                 + " autoPush=" + SystemProperties.getBoolean(PROP_CAPTION_INSET_AUTO_PUSH, true)
                 + " target=" + isCaptionInsetTargetEnabled()
                 + " listener=" + isCaptionInsetListenerEnabled()
