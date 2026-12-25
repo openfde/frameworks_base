@@ -41,12 +41,15 @@ import static com.android.wm.shell.shared.split.SplitScreenConstants.SPLIT_POSIT
 import static com.android.wm.shell.shared.split.SplitScreenConstants.SPLIT_POSITION_UNDEFINED;
 
 import android.annotation.NonNull;
+import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.ActivityManager.RunningTaskInfo;
 import android.app.ActivityOptions;
 import android.app.ActivityTaskManager;
 import android.app.IActivityManager;
 import android.app.compat.CompatChanges;
+import android.content.BroadcastReceiver;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
@@ -1467,6 +1470,70 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
      * Must call the method on the shell main executor.
      * @param task Task to be closed.
      */
+    // fde start: allow Linux compositor windows (FDE-Wayland / FDE-X11) to intercept caption
+    // close and deliver graceful xdg_toplevel.close / WM_DELETE_WINDOW before Android destroys
+    // the Task (avoids close-then-reopen flicker on Firefox "Close 2 tabs?" / unsaved prompts).
+    // Uses an ordered broadcast so WMShell automatically falls back to closeTask() if the host
+    // app does not handle it or is no longer alive.
+    private static final String ACTION_FDE_REQUEST_CLOSE_TASK =
+            "com.fde.action.REQUEST_CLOSE_TASK";
+
+    private boolean tryInterceptGracefulClose(RunningTaskInfo task, Boolean forceKeepDesktop) {
+        if (task == null) {
+            return false;
+        }
+        final ComponentName comp = task.topActivity != null ? task.topActivity : task.baseActivity;
+        if (comp == null) {
+            return false;
+        }
+        final String pkg = comp.getPackageName();
+        final String cls = comp.getClassName();
+        final boolean isWaylandWindow = "com.fde.wayland".equals(pkg)
+                && cls != null
+                && (cls.endsWith(".WaylandActivity")
+                        || cls.endsWith(".SelfDecoratedWaylandActivity")
+                        || cls.endsWith(".WaylandMainActivity11"));
+        final boolean isX11Window = "com.fde.x11".equals(pkg)
+                && cls != null
+                && cls.contains("MainActivity");
+        if (!isWaylandWindow && !isX11Window) {
+            return false;
+        }
+        final Intent intent = new Intent(ACTION_FDE_REQUEST_CLOSE_TASK);
+        intent.setPackage(pkg);
+        intent.putExtra("taskId", task.taskId);
+        intent.addFlags(Intent.FLAG_RECEIVER_FOREGROUND);
+        Log.i(TAG, "tryInterceptGracefulClose: delegating close to " + pkg
+                + " taskId=" + task.taskId + " cls=" + cls);
+        try {
+            mContext.sendOrderedBroadcastAsUser(
+                    intent,
+                    UserHandle.of(task.userId),
+                    /* receiverPermission= */ null,
+                    new BroadcastReceiver() {
+                        @Override
+                        public void onReceive(Context context, Intent resultIntent) {
+                            if (getResultCode() != Activity.RESULT_OK) {
+                                Log.i(TAG, "tryInterceptGracefulClose: not handled by " + pkg
+                                        + " (resultCode=" + getResultCode()
+                                        + "), falling back to closeTask taskId=" + task.taskId);
+                                mMainExecutor.execute(() ->
+                                        mDesktopTasksController.closeTask(task, forceKeepDesktop));
+                            }
+                        }
+                    },
+                    mMainHandler,
+                    Activity.RESULT_CANCELED,
+                    /* initialData= */ null,
+                    /* initialExtras= */ null);
+            return true;
+        } catch (Exception e) {
+            Log.w(TAG, "tryInterceptGracefulClose failed for taskId=" + task.taskId, e);
+            return false;
+        }
+    }
+    // fde end
+
     private void closeDesktopTask(RunningTaskInfo task, Boolean forceKeepDesktop) {
         if (!DesktopExperienceFlags
                 .CLOSE_FULLSCREEN_AND_SPLITSCREEN_KEYBOARD_SHORTCUT.isTrue()) {
@@ -1478,6 +1545,11 @@ public class DesktopModeWindowDecorViewModel implements WindowDecorViewModel,
                         task.taskId);
             }
         }
+        // fde start
+        if (tryInterceptGracefulClose(task, forceKeepDesktop)) {
+            return;
+        }
+        // fde end
         mDesktopTasksController.closeTask(task, forceKeepDesktop);
     }
 
