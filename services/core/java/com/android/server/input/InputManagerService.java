@@ -3252,14 +3252,14 @@ public class InputManagerService extends IInputManager.Stub
         }
         mLastHoverAppliedPackage = packageName;
 
-        final boolean clickAsTouch;
-        if (PACKAGE_NO_SIMULATED_TOUCH_LAUNCHER.equals(packageName)) {
+        final boolean clickAsTouch = false;
+        /*if (PACKAGE_NO_SIMULATED_TOUCH_LAUNCHER.equals(packageName)) {
             clickAsTouch = false;
         } else {
             final String cfg = CompatibleConfig.queryStringValueData(
                     mContext, "isTurnOffSimulatedTouch", packageName);
             clickAsTouch = !"true".equals(cfg);
-        }
+        }*/
         final String cur = SystemProperties.get("fde.click_as_touch", "true");
         if (!cur.equals(String.valueOf(clickAsTouch))) {
             SystemProperties.set("fde.click_as_touch", String.valueOf(clickAsTouch));
