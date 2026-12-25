@@ -818,6 +818,19 @@ public class DesktopModeTouchEventListener
                 .isDragDisabledForTopActivity(doubleTapDecoration.getTaskInfo())) {
             return false;
         }
+        // FDE-Wayland CSD windows (WaylandMainActivity11, e.g. WPS / Chromium / Firefox) draw
+        // their own titlebar and handle double-click maximize/restore directly via xdg_toplevel.
+        // Because the transparent Android caption bar is an INPUT_FEATURE_SPY window, letting
+        // Android also trigger onMaximizeOrRestore here causes a double toggle (maximize then
+        // immediately restore). Keep caption drag working while delegating double-tap to CSD.
+        if (doubleTapDecoration != null && doubleTapDecoration.getTaskInfo() != null
+                && doubleTapDecoration.getTaskInfo().topActivity != null
+                && "com.fde.wayland".equals(
+                        doubleTapDecoration.getTaskInfo().topActivity.getPackageName())
+                && doubleTapDecoration.getTaskInfo().topActivity.getClassName()
+                        .endsWith(".WaylandMainActivity11")) {
+            return false;
+        }
         final DesktopRepository desktopRepository = mDesktopUserRepositories.getCurrent();
         if (desktopRepository.isTaskInFullImmersiveState(mTaskId)) {
             // Disallow double-tap to resize when in full immersive.
