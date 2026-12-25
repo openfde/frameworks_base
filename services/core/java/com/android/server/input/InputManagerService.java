@@ -3225,15 +3225,44 @@ public class InputManagerService extends IInputManager.Stub
         mWindowManagerCallbacks.notifyDropWindow(token, windowX, windowY, displayX, displayY);
     }
 
-    // Native callback: mouse hover entered a new application window (dispatcher thread,
-    // mLock already released). Move to the display handler before touching SystemProperties.
+    // Sentinel "package name" sent by InputDispatcher when the mouse hovers the desktop
+    // application title bar (TYPE_APPLICATION_CAPTION_BAR), whose real packageName is "<null>".
+    // Reuses notifyHoverWindowChanged so no new JNI method is needed. Keep in sync with
+    // InputDispatcher.kHoverCaptionBarPackage.
+    private static final String HOVER_PACKAGE_CAPTION_BAR = "<fde_caption_bar>";
+
+    // Native callback: mouse hover entered a new application window or the title bar
+    // (dispatcher thread, mLock already released).
     @SuppressWarnings("unused")
     private void notifyHoverWindowChanged(String packageName, int displayId) {
+        if (HOVER_PACKAGE_CAPTION_BAR.equals(packageName)) {
+            // Hovering the title bar must use native mouse events: simulated touch pins
+            // MotionEntry.displayId to the origin display so dragging a window across
+            // displays fails. Write synchronously on the dispatcher thread so a fast
+            // hover-then-press sees click_as_touch=false before pointer_handle_button reads it.
+            if (!"false".equals(SystemProperties.get("fde.click_as_touch", "true"))) {
+                SystemProperties.set("fde.click_as_touch", "false");
+            }
+            // Also serialize on the display handler (FIFO with any previously posted app
+            // update) to clear the dedup state and re-assert false; leaving the caption then
+            // re-applies the underlying app's policy on its next HOVER_ENTER.
+            mHandler.post(() -> updateClickAsTouchForCaptionBar(displayId));
+            return;
+        }
+        // Move to the display handler before touching SystemProperties.
         mHandler.post(() -> updateClickAsTouchForHover(packageName, displayId));
     }
 
     // Last application package for which the hover policy was applied (dedup).
     private String mLastHoverAppliedPackage = "";
+
+    private void updateClickAsTouchForCaptionBar(int displayId) {
+        mLastHoverAppliedPackage = "";
+        if (!"false".equals(SystemProperties.get("fde.click_as_touch", "true"))) {
+            SystemProperties.set("fde.click_as_touch", "false");
+        }
+        Slog.d(TAG, "hover caption bar set click_as_touch=false display=" + displayId);
+    }
     // Hardcoded package that must use native mouse clicks instead of simulated touch.
     private static final String PACKAGE_NO_SIMULATED_TOUCH_LAUNCHER = "com.android.launcher3";
 
@@ -3252,14 +3281,14 @@ public class InputManagerService extends IInputManager.Stub
         }
         mLastHoverAppliedPackage = packageName;
 
-        final boolean clickAsTouch = false;
-        /*if (PACKAGE_NO_SIMULATED_TOUCH_LAUNCHER.equals(packageName)) {
+        final boolean clickAsTouch;
+        if (PACKAGE_NO_SIMULATED_TOUCH_LAUNCHER.equals(packageName)) {
             clickAsTouch = false;
         } else {
             final String cfg = CompatibleConfig.queryStringValueData(
                     mContext, "isTurnOffSimulatedTouch", packageName);
             clickAsTouch = !"true".equals(cfg);
-        }*/
+        }
         final String cur = SystemProperties.get("fde.click_as_touch", "true");
         if (!cur.equals(String.valueOf(clickAsTouch))) {
             SystemProperties.set("fde.click_as_touch", String.valueOf(clickAsTouch));

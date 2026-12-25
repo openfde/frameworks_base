@@ -103,8 +103,8 @@
 	<item
         isdel="false"
         key_code="isTurnOffSimulatedTouch"
-        update_date="2026-03-12">
-		<package name="com.iiordanov.bVNC">
+        update_date="2026-12-25">
+        <package name="com.iiordanov.bVNC">
             <activity name="">true</activity>
         </package>
         <package name="youqu.android.todesk">
@@ -123,6 +123,24 @@
             <activity name="">true</activity>
         </package>
         <package name="com.android.documentsui">
+            <activity name="">true</activity>
+        </package>
+        <package name="com.fde.taskmanager">
+            <activity name="">true</activity>
+        </package>
+	<package name="com.android.settings">
+            <activity name="">true</activity>
+        </package>
+        <package name="com.fde.download">
+            <activity name="">true</activity>
+        </package>
+        <package name="com.android.camera2">
+            <activity name="">true</activity>
+        </package>
+        <package name="com.android.calendar">
+            <activity name="">true</activity>
+        </package>
+        <package name="com.android.deskclock">
             <activity name="">true</activity>
         </package>
     </item>
