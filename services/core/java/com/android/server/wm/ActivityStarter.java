@@ -3507,10 +3507,27 @@ class ActivityStarter {
             // In a parallel world task only additional window activities belong to the right
             // fragment; excluded pages (login, dialogs, ...) open at task level so that they
             // cover both panes instead of being squeezed into the right one.
-            if (candidateTf != null && task.type == Task.IN_PARALLEL_WINDOW
-                    && !ParallelWorldConfig.get().isAdditionalWindow(
-                            mStartActivity.packageName, mStartActivity.info.name)) {
-                candidateTf = null;
+            if (task.type == Task.IN_PARALLEL_WINDOW) {
+                if (!ParallelWorldConfig.get().isAdditionalWindow(
+                        mStartActivity.packageName, mStartActivity.info.name)) {
+                    candidateTf = null;
+                } else if (candidateTf == null) {
+                    // findCandidateTaskFragment() returns null when the top child of the task
+                    // is an activity outside the fragments (e.g. the system installer dialog or
+                    // an excluded page covering both panes). An additional window page launched
+                    // in that state would become a task-level activity covering both panes, and
+                    // the split would look merged once that page is resumed. Put it back into
+                    // the existing right fragment instead.
+                    final SystemTaskFragmentOrganizer organizer =
+                            mService.mParallelVisionOrganizer;
+                    if (organizer != null) {
+                        final TaskFragment additionalTf =
+                                organizer.getAdditionalTaskFragment(task.mTaskId);
+                        if (additionalTf != null && additionalTf.getParent() == task) {
+                            candidateTf = additionalTf;
+                        }
+                    }
+                }
             }
             // fde end
             if (candidateTf != null && candidateTf.isEmbedded()
@@ -3518,6 +3535,16 @@ class ActivityStarter {
                 // Use the embedded TaskFragment of the top activity as the new parent if the
                 // activity can be embedded.
                 newParent = candidateTf;
+                // fde start MAGIC WINDOW -> parallel world
+                // An additional window page can also be launched while a task-level activity
+                // (e.g. the system installer or an excluded page) is on top: the right fragment
+                // is then not the top child of the task. Bring it to the front so that the new
+                // page becomes the visible top activity instead of staying below the task-level
+                // activity.
+                if (task.type == Task.IN_PARALLEL_WINDOW) {
+                    task.positionChildAt(POSITION_TOP, candidateTf, false /* includingParents */);
+                }
+                // fde end
             }
         }
         if (mStartActivity.getTaskFragment() == null

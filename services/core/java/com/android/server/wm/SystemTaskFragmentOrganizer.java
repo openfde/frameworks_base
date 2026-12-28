@@ -950,6 +950,28 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         return container != null ? container.asTaskFragment() : null;
     }
 
+    /**
+     * The TaskFragment that hosts the additional (right) window of the task, or {@code null}
+     * when the task is not split (or the fragment is already being removed).
+     */
+    @Nullable
+    TaskFragment getAdditionalTaskFragment(int taskId) {
+        final IBinder rightToken = mRightFragments.get(taskId);
+        if (rightToken == null) {
+            return null;
+        }
+        final TaskFragmentInfo info = mFragmentInfos.get(rightToken);
+        if (info == null) {
+            return null;
+        }
+        final TaskFragment taskFragment = getTaskFragment(info);
+        if (taskFragment == null || !taskFragment.isAttached()
+                || taskFragment.isRemovalRequested()) {
+            return null;
+        }
+        return taskFragment;
+    }
+
     void onTaskFragmentVanished(WindowContainerTransaction wct,
             @Nullable TaskFragmentInfo taskFragmentInfo, int taskId) {
         if (taskFragmentInfo == null) {
