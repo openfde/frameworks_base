@@ -3540,8 +3540,11 @@ class ActivityStarter {
                 // (e.g. the system installer or an excluded page) is on top: the right fragment
                 // is then not the top child of the task. Bring it to the front so that the new
                 // page becomes the visible top activity instead of staying below the task-level
-                // activity.
-                if (task.type == Task.IN_PARALLEL_WINDOW) {
+                // activity. Do not do it while that activity is still visible: a dialog of it
+                // (e.g. the installer's installation result) is centered on the whole task and
+                // must stay above both panes until it goes away.
+                if (task.type == Task.IN_PARALLEL_WINDOW
+                        && !hasVisibleTaskLevelActivityAbove(task, candidateTf)) {
                     task.positionChildAt(POSITION_TOP, candidateTf, false /* includingParents */);
                 }
                 // fde end
@@ -3553,6 +3556,26 @@ class ActivityStarter {
         } else {
             mStartActivity.reparent(newParent, newParent.getChildCount() /* top */, reason);
         }
+    }
+
+    /**
+     * Whether there is a visible activity which is not in a TaskFragment above the given child
+     * of the task. Such a task-level activity (e.g. the system installer dialog or an excluded
+     * page) covers both panes of a parallel world task and must stay on top of the split.
+     */
+    private static boolean hasVisibleTaskLevelActivityAbove(@NonNull Task task,
+            @NonNull WindowContainer<?> child) {
+        for (int i = task.getChildCount() - 1; i >= 0; --i) {
+            final WindowContainer<?> wc = task.getChildAt(i);
+            if (wc == child) {
+                return false;
+            }
+            final ActivityRecord activity = wc.asActivityRecord();
+            if (activity != null && !activity.finishing && activity.isVisible()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
