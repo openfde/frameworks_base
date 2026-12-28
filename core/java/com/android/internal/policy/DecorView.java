@@ -1700,12 +1700,25 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
      *       caption height.</li>
      *   <li>When currently promoted ({@code mPhase2ForceFullCaption}), detects a tab/page switch
      *       within the same Activity where the new page already reserves its own status-bar space
-     *       ({@code lowestY >= capTop + synthSb - margin}) and demotes back to split mode. The
-     *       hysteresis gap between promote ({@code <= capTop - synthSb/2} in split, i.e.
-     *       {@code <= capTop + synthSb/2} in full) and demote ({@code >= capTop + synthSb -
-     *       synthSb/6} in full) prevents oscillation.</li>
+     *       ({@code lowestY >= getPhase2DemoteMinY(capTop, synthSb)}) and demotes back to split
+     *       mode. The hysteresis gap between promote ({@code <= capTop - max(4, synthSb/6)} in
+     *       split, i.e. {@code <= capTop + synthSb - max(4, synthSb/6)} in full) and demote
+     *       ({@code >= capTop + synthSb - max(2, synthSb/12)} in full) prevents oscillation.</li>
      * </ul>
      */
+    private static int getPhase2PromoteMaxY(int capTop, int synthSb) {
+        // Trigger promotion whenever stationary header content intrudes into the opaque caption
+        // band by at least ~1/6 of statusBarHeight (min 4px), so standard 56dp toolbars whose
+        // vertically centered text/icons sit ~16-20dp below the toolbar top are still caught.
+        return capTop - Math.max(4, synthSb / 6);
+    }
+
+    private static int getPhase2DemoteMinY(int capTop, int synthSb) {
+        // Keep a strict hysteresis gap above (getPhase2PromoteMaxY + synthSb) so a promoted view
+        // cannot bounce back to split mode.
+        return capTop + synthSb - Math.max(2, synthSb / 12);
+    }
+
     private void evaluatePhase2State() {
         final ViewRootImpl viewRoot = getViewRootImpl();
         if (viewRoot == null || getParent() != viewRoot || mContentRoot == null || mWindow == null) {
@@ -1726,12 +1739,12 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
 
         if (wantPromote) {
             minY = Math.max(0, capTop - synthSb);
-            scanMaxY = capTop - Math.max(1, synthSb / 2);
-            conditionMet = findPhase2LowestHeaderContent(
+            scanMaxY = getPhase2PromoteMaxY(capTop, synthSb);
+            conditionMet = scanMaxY >= minY && findPhase2LowestHeaderContent(
                     minY, capTop, capTop, scanMaxY, foundY, foundDesc);
         } else {
             minY = capTop;
-            final int demoteThresholdY = capTop + synthSb - Math.max(2, synthSb / 6);
+            final int demoteThresholdY = getPhase2DemoteMinY(capTop, synthSb);
             final int coverBottom = capTop + Math.max(1, synthSb / 2);
             scanMaxY = Math.max(capTop + synthSb * 6, 300);
             final boolean hasContent = findPhase2LowestHeaderContent(
@@ -1792,12 +1805,13 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
         final boolean confirmed;
         if (wantPromote) {
             final int remainderTop = Math.max(0, capTop - synthSb);
-            final int maxIntrusionY = capTop - Math.max(1, synthSb / 2);
-            confirmed = findPhase2LowestHeaderContent(
-                    remainderTop, capTop, capTop, maxIntrusionY, foundY, foundDesc)
+            final int maxIntrusionY = getPhase2PromoteMaxY(capTop, synthSb);
+            confirmed = maxIntrusionY >= remainderTop
+                    && findPhase2LowestHeaderContent(
+                            remainderTop, capTop, capTop, maxIntrusionY, foundY, foundDesc)
                     && Math.abs(foundY[0] - mPhase2CandidateY) <= 2;
         } else {
-            final int demoteThresholdY = capTop + synthSb - Math.max(2, synthSb / 6);
+            final int demoteThresholdY = getPhase2DemoteMinY(capTop, synthSb);
             final int coverBottom = capTop + Math.max(1, synthSb / 2);
             final int scanMaxY = Math.max(capTop + synthSb * 6, 300);
             confirmed = findPhase2LowestHeaderContent(
