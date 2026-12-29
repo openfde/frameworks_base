@@ -70,6 +70,7 @@ import android.location.ILocationListener;
 import android.location.ILocationManager;
 import android.location.LastLocationRequest;
 import android.location.Location;
+import android.location.LocationListener;
 import android.location.LocationManager;
 import android.location.LocationManagerInternal;
 import android.location.LocationManagerInternal.LocationPackageTagsListener;
@@ -87,10 +88,13 @@ import android.os.Binder;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ICancellationSignal;
+import android.os.Looper;
 import android.os.PackageTagsList;
 import android.os.ParcelFileDescriptor;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.SystemClock;
+import android.os.SystemProperties;
 import android.os.UserHandle;
 import android.os.WorkSource;
 import android.os.WorkSource.WorkChain;
@@ -635,6 +639,67 @@ public class LocationManagerService extends ILocationManager.Stub implements
             manager.setMockProvider(new MockLocationProvider(properties,
                     CallerIdentity.fromContext(mContext), Collections.emptySet()));
         }
+
+        // OpenFDE: keep a permanent system-level GPS client so that the simulated GNSS
+        // HAL is started and its fixes populate mLastLocations before any third-party
+        // app opens, matching the role of FusedLocationService on a real device.
+        startFdeLocationKeeper();
+    }
+
+    private void startFdeLocationKeeper() {
+        if (getLocationProviderManager(GPS_PROVIDER) == null) {
+            return;
+        }
+        LocationManager lm = mContext.getSystemService(LocationManager.class);
+        if (lm != null) {
+            lm.requestLocationUpdates(GPS_PROVIDER, 10000L, 0.0f,
+                    new LocationListener() {
+                        @Override
+                        public void onLocationChanged(@NonNull Location location) {}
+                    },
+                    Looper.getMainLooper());
+        }
+        injectFdeInitialLocation();
+    }
+
+    private void injectFdeInitialLocation() {
+        String nmea = SystemProperties.get("persist.fde.gnss", "");
+        if (nmea.isEmpty()) {
+            return;
+        }
+        LocationProviderManager gpsManager = getLocationProviderManager(GPS_PROVIDER);
+        if (gpsManager == null) {
+            return;
+        }
+
+        // $GPGGA,,lat,N,lon,E,,,,alt,M
+        String[] fields = nmea.split(",");
+        if (fields.length < 11 || !fields[0].startsWith("$GPGGA")) {
+            Log.w(TAG, "invalid persist.fde.gnss: " + nmea);
+            return;
+        }
+        try {
+            double lat = Double.parseDouble(fields[2]);
+            if ("S".equals(fields[3])) {
+                lat = -lat;
+            }
+            double lon = Double.parseDouble(fields[4]);
+            if ("W".equals(fields[5])) {
+                lon = -lon;
+            }
+            double alt = Double.parseDouble(fields[9]);
+
+            Location location = new Location(GPS_PROVIDER);
+            location.setLatitude(lat);
+            location.setLongitude(lon);
+            location.setAltitude(alt);
+            location.setAccuracy(20.0f);
+            location.setTime(System.currentTimeMillis());
+            location.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+            gpsManager.injectLastLocation(location, UserHandle.USER_ALL);
+        } catch (NumberFormatException e) {
+            Log.w(TAG, "failed to parse persist.fde.gnss: " + nmea, e);
+        }
     }
 
     private void onLocationUserSettingsChanged(int userId, LocationUserSettings oldSettings,
@@ -674,6 +739,10 @@ public class LocationManagerService extends ILocationManager.Stub implements
         mContext.sendBroadcastAsUser(intent, UserHandle.of(userId));
 
         refreshAppOpsRestrictions(userId);
+
+        if (enabled) {
+            injectFdeInitialLocation();
+        }
     }
 
     private void onEmergencyStateChanged() {
