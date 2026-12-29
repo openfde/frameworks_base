@@ -88,6 +88,8 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
      * {@link #scheduleForceRemove}.
      */
     private static final long FORCE_REMOVE_TIMEOUT_MS = 3000;
+    /** Delay before remembering the width while the user is resizing the split window. */
+    private static final long SAVE_SPLIT_WIDTH_DELAY_MS = 400;
     private static final float DEFAULT_SPLIT_RATIO = 0.5f;
     /** Reason used when pausing the main window through the TaskFragment. */
     private static final String PAUSE_REASON = "parallel-world";
@@ -110,6 +112,12 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
     private final SparseArray<Integer> mDisplayIds = new SparseArray<>();
     /** taskId -> expected width while the expand transition is still running. */
     private final SparseArray<Integer> mExpectedExpandedWidths = new SparseArray<>();
+    /** taskId -> package name of the split task, kept to persist the width after the task is gone. */
+    private final SparseArray<String> mTaskPackages = new SparseArray<>();
+    /** taskId -> width of the display the split task is on. */
+    private final SparseArray<Integer> mDisplayWidths = new SparseArray<>();
+    /** taskId -> pending save of the split width while the user is resizing the window. */
+    private final SparseArray<Runnable> mSaveWidthRunnables = new SparseArray<>();
     /** taskId -> activity that is being reparented into the right fragment. */
     private final SparseArray<ActivityRecord> mSplittingActivities = new SparseArray<>();
     /** error callback token -> taskId of the pending split. */
@@ -261,9 +269,52 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
             minSecondaryWidth = Math.max(minSecondaryWidth, getMinWidth(activity, task));
         }
 
-        int leftWidth = Math.max(originalWidth, minPrimaryWidth);
-        int rightWidth = Math.max(Math.round(leftWidth * ratio / (1 - ratio)), minSecondaryWidth);
+        final ParallelWorldConfig config = ParallelWorldConfig.get();
+        final String primaryPackage = primary.packageName;
         final int maxExpandedWidth = getMaxExpandedWidth(task);
+        final int displayWidth = getDisplayWidth(task);
+        if (displayWidth > 0) {
+            mDisplayWidths.put(taskId, displayWidth);
+        }
+        mTaskPackages.put(taskId, primaryPackage);
+        final float userRatio = config.getUserRatio(mAtmService.mContext, primaryPackage);
+        final float userWidth = config.getUserSplitWidth(mAtmService.mContext, primaryPackage);
+        int leftWidth;
+        int rightWidth;
+        if (userRatio > 0f && userWidth > 0f && displayWidth > 0) {
+            // The user resized the split window (and/or dragged the divider). Restore the task
+            // width saved as a fraction of the display first and split it with the saved ratio:
+            // recreating the task at its default expanded width would lose the resized size.
+            int totalWidth = Math.round(displayWidth * userWidth);
+            totalWidth = Math.max(1, Math.min(maxExpandedWidth,
+                    Math.max(minPrimaryWidth + minSecondaryWidth, totalWidth)));
+            leftWidth = Math.round(totalWidth * (1 - ratio));
+            rightWidth = totalWidth - leftWidth;
+            leftWidth = Math.max(leftWidth, minPrimaryWidth);
+            rightWidth = Math.max(rightWidth, minSecondaryWidth);
+        } else if (userRatio > 0f) {
+            // The user dragged the divider. The pane widths were changed inside the task width of
+            // the initial split, which is the single-window width expanded by the configured pane
+            // ratio. Recreate that task width first and split it with the persisted user ratio:
+            // applying the user ratio to the single-window width instead would reset the left pane
+            // to the single-window width and change the whole task width on every launch.
+            final float baseRatio = config.getConfiguredRatio(
+                    mAtmService.mContext, primaryPackage);
+            int baseLeftWidth = Math.max(originalWidth, minPrimaryWidth);
+            int baseRightWidth = Math.max(
+                    Math.round(baseLeftWidth * baseRatio / (1 - baseRatio)), minSecondaryWidth);
+            if (baseLeftWidth + baseRightWidth > maxExpandedWidth) {
+                baseRightWidth = Math.max(0, maxExpandedWidth - baseLeftWidth);
+            }
+            final int baseTotalWidth = baseLeftWidth + baseRightWidth;
+            leftWidth = Math.round(baseTotalWidth * (1 - ratio));
+            rightWidth = baseTotalWidth - leftWidth;
+            leftWidth = Math.max(leftWidth, minPrimaryWidth);
+            rightWidth = Math.max(rightWidth, minSecondaryWidth);
+        } else {
+            leftWidth = Math.max(originalWidth, minPrimaryWidth);
+            rightWidth = Math.max(Math.round(leftWidth * ratio / (1 - ratio)), minSecondaryWidth);
+        }
         if (leftWidth + rightWidth > maxExpandedWidth) {
             rightWidth = maxExpandedWidth - leftWidth;
             if (rightWidth < minSecondaryWidth) {
@@ -302,9 +353,19 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
                 applyTransaction(pinWct, 0, false);
             }
         }
-        // Expand the task first so that the fragments are created with their final bounds.
-        final Rect newTaskBounds = new Rect(taskBounds.left, taskBounds.top,
-                taskBounds.left + expandedWidth, taskBounds.bottom);
+        // Expand the task first so that the fragments are created with their final bounds. Keep
+        // the expanded task on the display: a centered task whose left edge is not at the display
+        // left would otherwise extend past the right edge when the expanded width fills the
+        // display, leaving the additional window off-screen.
+        int newLeft = taskBounds.left;
+        final DisplayContent displayContent = task.getDisplayContent();
+        if (displayContent != null) {
+            final Rect displayBounds = displayContent.getBounds();
+            newLeft = Math.max(displayBounds.left,
+                    Math.min(newLeft, displayBounds.right - expandedWidth));
+        }
+        final Rect newTaskBounds = new Rect(newLeft, taskBounds.top,
+                newLeft + expandedWidth, taskBounds.bottom);
         mAtmService.resizeTask(taskId, newTaskBounds, 0);
         markExpandTransition(taskId, expandedWidth);
 
@@ -588,8 +649,13 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         if (persist) {
             final String packageName = getTaskPackage(task);
             if (packageName != null) {
-                ParallelWorldConfig.get().setUserRatio(mAtmService.mContext, packageName,
-                        clampedRatio);
+                final ParallelWorldConfig config = ParallelWorldConfig.get();
+                config.setUserRatio(mAtmService.mContext, packageName, clampedRatio);
+                final int displayWidth = getDisplayWidth(task);
+                if (displayWidth > 0) {
+                    config.setUserSplitWidth(mAtmService.mContext, packageName,
+                            (float) taskBounds.width() / displayWidth);
+                }
             }
         }
         final WindowContainerTransaction wct = new WindowContainerTransaction();
@@ -972,6 +1038,7 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
                     wct.finishActivity(secondary.token);
                 }
             }
+            saveSplitWidth(taskId, mTaskBounds.get(taskId), mSplitRatios.get(taskId));
             clearTaskState(taskId);
         }
         mFragmentInfos.remove(token);
@@ -981,6 +1048,10 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
     private void contractTask(int taskId, IBinder vanishedRightToken) {
         final Rect taskBounds = mTaskBounds.get(taskId);
         final Float ratio = mSplitRatios.get(taskId);
+        // Remember the split window size/ratio before the state is cleared: the posted
+        // contraction may find the task already gone (the application was closed).
+        saveSplitWidth(taskId, taskBounds, ratio);
+        cancelSaveWidth(taskId);
         mAtmService.mH.post(() -> {
             // The window manager state may only be touched while holding the global lock: the task
             // info dispatch below would otherwise race with the dispatch of the pending task events
@@ -1042,6 +1113,9 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         mSplitRatios.remove(taskId);
         mExpectedExpandedWidths.remove(taskId);
         mSplittingActivities.remove(taskId);
+        mTaskPackages.remove(taskId);
+        mDisplayWidths.remove(taskId);
+        cancelSaveWidth(taskId);
         removeErrorCallback(taskId);
     }
 
@@ -1064,7 +1138,59 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         mDisplayIds.remove(taskId);
         mExpectedExpandedWidths.remove(taskId);
         mSplittingActivities.remove(taskId);
+        mTaskPackages.remove(taskId);
+        mDisplayWidths.remove(taskId);
+        cancelSaveWidth(taskId);
         removeErrorCallback(taskId);
+    }
+
+    /** Remembers the split width and ratio of a task as the user preference of its package. */
+    private void saveSplitWidth(int taskId, @Nullable Rect bounds, @Nullable Float ratio) {
+        if (bounds == null || bounds.width() <= 0 || ratio == null || ratio <= 0f) {
+            return;
+        }
+        final String packageName = mTaskPackages.get(taskId);
+        final Integer displayWidth = mDisplayWidths.get(taskId);
+        if (TextUtils.isEmpty(packageName) || displayWidth == null || displayWidth <= 0) {
+            return;
+        }
+        final ParallelWorldConfig config = ParallelWorldConfig.get();
+        final float clampedRatio = ParallelWorldConfig.clampRatio(ratio);
+        config.setUserRatio(mAtmService.mContext, packageName, clampedRatio);
+        config.setUserSplitWidth(mAtmService.mContext, packageName,
+                (float) bounds.width() / displayWidth);
+        Slog.d(TAG, "saveSplitWidth: task=" + taskId + " package=" + packageName
+                + " width=" + bounds.width() + " displayWidth=" + displayWidth
+                + " ratio=" + clampedRatio);
+    }
+
+    /** Saves the split width after a resize gesture settled (avoids writing for every frame). */
+    private void scheduleSaveSplitWidth(int taskId) {
+        final Runnable previous = mSaveWidthRunnables.get(taskId);
+        if (previous != null) {
+            mAtmService.mH.removeCallbacks(previous);
+        }
+        final Runnable runnable = () -> {
+            mSaveWidthRunnables.remove(taskId);
+            synchronized (mAtmService.mGlobalLock) {
+                final Task task = mAtmService.mRootWindowContainer.anyTaskForId(taskId);
+                if (task == null || task.type != Task.IN_PARALLEL_WINDOW
+                        || mRightFragments.get(taskId) == null) {
+                    return;
+                }
+                saveSplitWidth(taskId, mTaskBounds.get(taskId), mSplitRatios.get(taskId));
+            }
+        };
+        mSaveWidthRunnables.put(taskId, runnable);
+        mAtmService.mH.postDelayed(runnable, SAVE_SPLIT_WIDTH_DELAY_MS);
+    }
+
+    private void cancelSaveWidth(int taskId) {
+        final Runnable runnable = mSaveWidthRunnables.get(taskId);
+        if (runnable != null) {
+            mAtmService.mH.removeCallbacks(runnable);
+            mSaveWidthRunnables.remove(taskId);
+        }
     }
 
     private IBinder registerErrorCallback(int taskId) {
@@ -1136,18 +1262,33 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
             return;
         }
         final Rect taskBounds = parentInfo.getConfiguration().windowConfiguration.getBounds();
+        final Rect previousBounds = mTaskBounds.get(taskId);
         mTaskBounds.put(taskId, new Rect(taskBounds));
+        final int displayWidth = getDisplayWidth(task);
+        if (displayWidth > 0) {
+            mDisplayWidths.put(taskId, displayWidth);
+        }
+        boolean expansionConfirmed = false;
         if (shouldUpdateContainer(taskId, parentInfo)) {
             final Integer expected = mExpectedExpandedWidths.get(taskId);
             if (expected == null || taskBounds.width() == expected) {
                 updateContainersInTask(wct, taskId, taskBounds, parentInfo.getConfiguration());
                 if (expected != null) {
                     mExpectedExpandedWidths.remove(taskId);
+                    expansionConfirmed = true;
                     // The task has been expanded, notify the Shell so that it can show the
                     // divider at the final position.
                     dispatchTaskInfoChanged(taskId);
                 }
             }
+        }
+        if (!expansionConfirmed && task != null && task.type == Task.IN_PARALLEL_WINDOW
+                && mRightFragments.get(taskId) != null
+                && mExpectedExpandedWidths.get(taskId) == null
+                && (previousBounds == null || previousBounds.width() != taskBounds.width())) {
+            // The user resized the split window (or it moved to a display with another width):
+            // remember the new width once the gesture settles.
+            scheduleSaveSplitWidth(taskId);
         }
         mParentConfigs.put(taskId, new Configuration(parentInfo.getConfiguration()));
         mDisplayIds.put(taskId, parentInfo.getDisplayId());
@@ -1184,6 +1325,15 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
     private static int getMinWidth(@NonNull ActivityRecord activity, @NonNull Task task) {
         final Point minDimensions = activity.getMinDimensions(task.getDisplayContent());
         return minDimensions != null ? Math.max(0, minDimensions.x) : 0;
+    }
+
+    /** Width of the display the task is on, or {@code 0} when it is not attached. */
+    private static int getDisplayWidth(@Nullable Task task) {
+        if (task == null) {
+            return 0;
+        }
+        final DisplayContent displayContent = task.getDisplayContent();
+        return displayContent != null ? displayContent.getBounds().width() : 0;
     }
 
     /** Upper bound of the expanded task: never wider than the display. */

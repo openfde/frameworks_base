@@ -87,6 +87,8 @@ public final class ParallelWorldConfig {
     private static final String KEY_RATIO = "configMagicWindow";
     /** Settings.Global key prefix of the ratio adjusted by the user. */
     private static final String SETTING_RATIO_PREFIX = "parallel_world_ratio_";
+    /** Settings.Global key prefix of the split task width fraction adjusted by the user. */
+    private static final String SETTING_WIDTH_PREFIX = "parallel_world_width_";
     /** Settings.Global key prefix of the mode chosen by the user for the package. */
     private static final String SETTING_MODE_PREFIX = "parallel_world_mode_";
     /** Settings.Global key prefix of the main activity configured by the user. */
@@ -313,6 +315,16 @@ public final class ParallelWorldConfig {
         if (userRatio > 0f) {
             return userRatio;
         }
+        return getConfiguredRatio(context, packageName);
+    }
+
+    /**
+     * Returns the pane ratio declared by the compatibility config for the package, or the
+     * default 4:5 pane ratio when the config has no entry. Unlike {@link #getSplitRatio} this
+     * ignores the ratio adjusted by the user: it is the ratio the initial split uses and
+     * therefore decides how wide the task becomes when it is first expanded.
+     */
+    public float getConfiguredRatio(Context context, String packageName) {
         final String json = CompatibleConfig.queryStringValueData(context, KEY_RATIO, packageName);
         if (TextUtils.isEmpty(json)) {
             return DEFAULT_PANE_RATIO;
@@ -336,6 +348,28 @@ public final class ParallelWorldConfig {
         }
         Settings.Global.putFloat(context.getContentResolver(),
                 SETTING_RATIO_PREFIX + packageName, clampRatio(ratio));
+    }
+
+    /**
+     * The width of the split task as a fraction of the display width, or {@code 0} when the user
+     * never resized the split window.
+     */
+    public float getUserSplitWidth(Context context, String packageName) {
+        if (context == null || TextUtils.isEmpty(packageName)) {
+            return 0f;
+        }
+        return Settings.Global.getFloat(context.getContentResolver(),
+                SETTING_WIDTH_PREFIX + packageName, 0f);
+    }
+
+    /** Remembers the width of the split task as a fraction of the display width. */
+    public void setUserSplitWidth(Context context, String packageName, float widthFraction) {
+        if (context == null || TextUtils.isEmpty(packageName) || widthFraction <= 0f
+                || Float.isNaN(widthFraction)) {
+            return;
+        }
+        Settings.Global.putFloat(context.getContentResolver(),
+                SETTING_WIDTH_PREFIX + packageName, Math.min(1f, widthFraction));
     }
 
     /** The mode chosen by the user for the package, see {@link #MODE_UNSET} and friends. */
@@ -474,7 +508,8 @@ public final class ParallelWorldConfig {
                             + " pauseLeft=" + config.pauseLeft
                             + (userMain != null ? " userMain=" + userMain : "")
                             + " mode=" + getUserMode(context, entry.getKey())
-                            + " ratio=" + getSplitRatio(context, entry.getKey()));
+                            + " ratio=" + getSplitRatio(context, entry.getKey())
+                            + " width=" + getUserSplitWidth(context, entry.getKey()));
                 }
             }
         }
@@ -491,7 +526,8 @@ public final class ParallelWorldConfig {
                         + " source=user"
                         + " main=[" + getUserMainActivity(context, packageName) + "]"
                         + " mode=" + getUserMode(context, packageName)
-                        + " ratio=" + getSplitRatio(context, packageName));
+                        + " ratio=" + getSplitRatio(context, packageName)
+                        + " width=" + getUserSplitWidth(context, packageName));
             }
         }
     }
