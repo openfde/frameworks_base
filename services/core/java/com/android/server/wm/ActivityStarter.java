@@ -3507,10 +3507,27 @@ class ActivityStarter {
             // In a parallel world task only additional window activities belong to the right
             // fragment; excluded pages (login, dialogs, ...) open at task level so that they
             // cover both panes instead of being squeezed into the right one.
-            if (candidateTf != null && task.type == Task.IN_PARALLEL_WINDOW
-                    && !ParallelWorldConfig.get().isAdditionalWindow(
-                            mStartActivity.packageName, mStartActivity.info.name)) {
-                candidateTf = null;
+            if (task.type == Task.IN_PARALLEL_WINDOW) {
+                if (!ParallelWorldConfig.get().isAdditionalWindow(
+                        mStartActivity.packageName, mStartActivity.info.name)) {
+                    candidateTf = null;
+                } else if (candidateTf == null) {
+                    // findCandidateTaskFragment() returns null when the top child of the task
+                    // is an activity outside the fragments (e.g. the system installer dialog or
+                    // an excluded page covering both panes). An additional window page launched
+                    // in that state would become a task-level activity covering both panes, and
+                    // the split would look merged once that page is resumed. Put it back into
+                    // the existing right fragment instead.
+                    final SystemTaskFragmentOrganizer organizer =
+                            mService.mParallelVisionOrganizer;
+                    if (organizer != null) {
+                        final TaskFragment additionalTf =
+                                organizer.getAdditionalTaskFragment(task.mTaskId);
+                        if (additionalTf != null && additionalTf.getParent() == task) {
+                            candidateTf = additionalTf;
+                        }
+                    }
+                }
             }
             // fde end
             if (candidateTf != null && candidateTf.isEmbedded()
@@ -3518,6 +3535,19 @@ class ActivityStarter {
                 // Use the embedded TaskFragment of the top activity as the new parent if the
                 // activity can be embedded.
                 newParent = candidateTf;
+                // fde start MAGIC WINDOW -> parallel world
+                // An additional window page can also be launched while a task-level activity
+                // (e.g. the system installer or an excluded page) is on top: the right fragment
+                // is then not the top child of the task. Bring it to the front so that the new
+                // page becomes the visible top activity instead of staying below the task-level
+                // activity. Do not do it while that activity is still visible: a dialog of it
+                // (e.g. the installer's installation result) is centered on the whole task and
+                // must stay above both panes until it goes away.
+                if (task.type == Task.IN_PARALLEL_WINDOW
+                        && !hasVisibleTaskLevelActivityAbove(task, candidateTf)) {
+                    task.positionChildAt(POSITION_TOP, candidateTf, false /* includingParents */);
+                }
+                // fde end
             }
         }
         if (mStartActivity.getTaskFragment() == null
@@ -3526,6 +3556,26 @@ class ActivityStarter {
         } else {
             mStartActivity.reparent(newParent, newParent.getChildCount() /* top */, reason);
         }
+    }
+
+    /**
+     * Whether there is a visible activity which is not in a TaskFragment above the given child
+     * of the task. Such a task-level activity (e.g. the system installer dialog or an excluded
+     * page) covers both panes of a parallel world task and must stay on top of the split.
+     */
+    private static boolean hasVisibleTaskLevelActivityAbove(@NonNull Task task,
+            @NonNull WindowContainer<?> child) {
+        for (int i = task.getChildCount() - 1; i >= 0; --i) {
+            final WindowContainer<?> wc = task.getChildAt(i);
+            if (wc == child) {
+                return false;
+            }
+            final ActivityRecord activity = wc.asActivityRecord();
+            if (activity != null && !activity.finishing && activity.isVisible()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**

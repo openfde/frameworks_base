@@ -266,7 +266,7 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         final int maxExpandedWidth = getMaxExpandedWidth(task);
         if (leftWidth + rightWidth > maxExpandedWidth) {
             rightWidth = maxExpandedWidth - leftWidth;
-            if (rightWidth < minSecondaryWidth) {
+            if (rightWidth <= 0 || rightWidth < minSecondaryWidth) {
                 // The additional window cannot satisfy its minimum dimensions, give up the split
                 // instead of reparenting the activity to the whole task.
                 Slog.w(TAG, "createSplit: cannot satisfy the minimum dimensions (task=" + taskId
@@ -950,6 +950,28 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         return container != null ? container.asTaskFragment() : null;
     }
 
+    /**
+     * The TaskFragment that hosts the additional (right) window of the task, or {@code null}
+     * when the task is not split (or the fragment is already being removed).
+     */
+    @Nullable
+    TaskFragment getAdditionalTaskFragment(int taskId) {
+        final IBinder rightToken = mRightFragments.get(taskId);
+        if (rightToken == null) {
+            return null;
+        }
+        final TaskFragmentInfo info = mFragmentInfos.get(rightToken);
+        if (info == null) {
+            return null;
+        }
+        final TaskFragment taskFragment = getTaskFragment(info);
+        if (taskFragment == null || !taskFragment.isAttached()
+                || taskFragment.isRemovalRequested()) {
+            return null;
+        }
+        return taskFragment;
+    }
+
     void onTaskFragmentVanished(WindowContainerTransaction wct,
             @Nullable TaskFragmentInfo taskFragmentInfo, int taskId) {
         if (taskFragmentInfo == null) {
@@ -1186,13 +1208,23 @@ public class SystemTaskFragmentOrganizer extends TaskFragmentOrganizer {
         return minDimensions != null ? Math.max(0, minDimensions.x) : 0;
     }
 
-    /** Upper bound of the expanded task: never wider than the display. */
+    /**
+     * Upper bound of the expanded task width. The task only grows to the right, so the width
+     * available is the distance between the task's current left edge and the right edge of the
+     * display (and never more than the display width). Using the display width alone would let
+     * a task that does not start at the left edge (e.g. a centered freeform window) grow past
+     * the right edge of the screen.
+     */
     private static int getMaxExpandedWidth(@NonNull Task task) {
         final DisplayContent displayContent = task.getDisplayContent();
         if (displayContent == null) {
             return Integer.MAX_VALUE;
         }
-        return Math.max(task.getBounds().width(), displayContent.getBounds().width());
+        final Rect displayBounds = displayContent.getBounds();
+        final Rect taskBounds = task.getBounds();
+        final int availableWidth = Math.min(displayBounds.width(),
+                displayBounds.right - taskBounds.left);
+        return Math.max(taskBounds.width(), availableWidth);
     }
 
     /** Dumps the state of the organizer. */
