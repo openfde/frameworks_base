@@ -49,6 +49,8 @@ data class OverviewStateSnapshot(
     val sourceItemId: Int,
     val canCreateDesk: Boolean,
     val items: List<OverviewItemSnapshot>,
+    /** Task ids that were already live-visible when overview opened and can use live surfaces. */
+    val liveTaskIds: Set<Int> = emptySet(),
 )
 
 /**

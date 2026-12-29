@@ -191,6 +191,10 @@ class RecentsOverviewBinder(
                 reply.writeString(win.packageName)
             }
         }
+        reply.writeInt(snapshot.liveTaskIds.size)
+        for (liveTaskId in snapshot.liveTaskIds) {
+            reply.writeInt(liveTaskId)
+        }
     }
 
     override fun onTransact(code: Int, data: Parcel, reply: Parcel?, flags: Int): Boolean {

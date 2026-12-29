@@ -326,13 +326,21 @@ class DesktopTasksController(
     // Root tasks / desks temporarily hidden via WCT while previewing another item in overview.
     private val overviewHiddenTokens = LinkedHashMap<Int, WindowContainerToken>()
 
-    // Currently live-visible item underneath translucent Launcher during an overview session.
+    // Currently previewed item selected in overview (may be live or snapshot-only).
     private var overviewPreviewedIsFullscreen: Boolean = false
     private var overviewPreviewedItemId: Int = INVALID_TASK_ID
 
     // Cached source item captured at the start of the active overview session.
     private var overviewSourceIsFullscreen: Boolean = false
     private var overviewSourceItemId: Int = INVALID_TASK_ID
+
+    // Only the source item that was already live-visible when overview opened stays live-rendered
+    // during the session. Non-source (STOPPED) desks/fullscreen tasks render from cached
+    // TaskSnapshots so we never half-wake them to STARTED (which leaves WebView/SurfaceView apps
+    // white/blank) and never call setHidden(true) on the source item (preserving its live Surface).
+    private var overviewLiveItemIsFullscreen: Boolean = false
+    private var overviewLiveItemId: Int = INVALID_TASK_ID
+    private val overviewLiveTaskIds = HashSet<Int>()
 
     // Whether we set forceTranslucent=true on the home task for the active overview session.
     private var overviewHomeForceTranslucentToken: WindowContainerToken? = null
@@ -393,10 +401,8 @@ class DesktopTasksController(
                         continue
                     }
                     val isSelectedOrPresented =
-                        (overviewPreviewedItemId != INVALID_TASK_ID &&
-                            (tid == overviewPreviewedItemId ||
-                                taskInfo.parentTaskId == overviewPreviewedItemId)) ||
-                            tid in overviewPresentedTargets.keys
+                        tid in overviewPresentedTargets.keys ||
+                            (isOverviewViewingLiveItem() && tid == overviewLiveItemId)
                     if (!isSelectedOrPresented) {
                         startTransaction.hide(leash)
                         finishTransaction.hide(leash)
@@ -704,13 +710,13 @@ class DesktopTasksController(
         DesktopOverviewPresentation.finishWctApplier = { wct ->
             if (DesktopOverviewPresentation.isOverviewSessionActive) {
                 val displayId = DesktopOverviewPresentation.overviewSessionDisplayId
-                if (displayId != INVALID_DISPLAY && overviewPreviewedItemId != INVALID_TASK_ID) {
+                if (displayId != INVALID_DISPLAY) {
                     populateOverviewVisibilityWct(
                         wct = wct,
                         displayId = displayId,
-                        isFullscreen = overviewPreviewedIsFullscreen,
-                        itemId = overviewPreviewedItemId,
-                        presentedTaskIds = overviewPresentedTargets.keys,
+                        isFullscreen = overviewLiveItemIsFullscreen,
+                        itemId = overviewLiveItemId,
+                        presentedTaskIds = overviewLiveTaskIds,
                     )
                 }
             }
@@ -729,7 +735,7 @@ class DesktopTasksController(
         }
         DesktopOverviewPresentation.keepVisiblePredicate = { taskId ->
             DesktopOverviewPresentation.isOverviewSessionActive &&
-                (taskId == overviewPreviewedItemId || taskId == overviewHomeTaskId)
+                (taskId == overviewLiveItemId || taskId == overviewHomeTaskId)
         }
         Log.d(TAG, "recents overview interface added=${RecentsOverviewBinder.KEY}")
         desktopFullscreenRequestHandler.desktopTasksController = this
@@ -1927,9 +1933,15 @@ class DesktopTasksController(
             return false
         }
         // Restore this task's surface before reparenting so it enters the target desk at its true
-        // desktop bounds and 1:1 scale (ready for live preview whenever the user views that desk).
+        // desktop bounds and 1:1 scale.
         if (overviewPresentedTargets.containsKey(taskId)) {
             restoreTaskFromOverview(taskId)
+        }
+        if (
+            DesktopOverviewPresentation.isOverviewSessionActive &&
+                (overviewLiveItemIsFullscreen || deskId != overviewLiveItemId)
+        ) {
+            overviewLiveTaskIds.remove(taskId)
         }
         val wasMinimized = repository.isMinimizedTask(taskId)
         val taskBounds = Rect(task.configuration.windowConfiguration.bounds)
@@ -2050,9 +2062,43 @@ class DesktopTasksController(
         overviewPreviewedIsFullscreen = srcFs
         overviewPreviewedItemId = srcId
 
+        val recentsRunning = RecentsTransitionStateListener.isRunning(recentsTransitionState)
+
+        // Capture which tasks are already live-visible right now. Only these tasks use live
+        // surfaces during overview; stopped/background desks render from cached TaskSnapshots.
+        overviewLiveTaskIds.clear()
+        val srcInfo =
+            if (srcId != INVALID_TASK_ID) shellTaskOrganizer.getRunningTaskInfo(srcId) else null
+        val isSourceLive =
+            srcInfo != null &&
+                (srcInfo.isVisible ||
+                    (recentsRunning && (srcFs || repository.getActiveDeskId(displayId) == srcId)))
+        if (isSourceLive) {
+            overviewLiveItemIsFullscreen = srcFs
+            overviewLiveItemId = srcId
+            if (srcFs) {
+                overviewLiveTaskIds.add(srcId)
+            } else {
+                for (taskId in repository.getFreeformTasksIdsInDeskInZOrder(srcId)) {
+                    if (repository.isMinimizedTaskInDesk(taskId, srcId)) continue
+                    val info = shellTaskOrganizer.getRunningTaskInfo(taskId)
+                    if (info != null && info.isVisible) {
+                        overviewLiveTaskIds.add(taskId)
+                    }
+                }
+            }
+        } else {
+            overviewLiveItemIsFullscreen = false
+            overviewLiveItemId = INVALID_TASK_ID
+        }
+
         DesktopOverviewPresentation.setOverviewSessionActive(true, displayId)
 
-        val recentsRunning = RecentsTransitionStateListener.isRunning(recentsTransitionState)
+        // Hide any active desktop tiling divider bars for the entire overview session.
+        for (deskId in orderedDeskIds) {
+            snapController.onDeskDeactivated(deskId)
+        }
+
         val homeTask = getHomeTask(displayId)
         if (homeTask != null) {
             overviewHomeForceTranslucentToken = homeTask.token
@@ -2066,20 +2112,15 @@ class DesktopTasksController(
             overviewDeferApplyUntilRecentsFinish = true
         } else {
             overviewDeferApplyUntilRecentsFinish = false
-            if (homeTask != null && srcId != INVALID_TASK_ID) {
+            if (homeTask != null) {
                 val wct = WindowContainerTransaction()
                 populateOverviewVisibilityWct(
                     wct = wct,
                     displayId = displayId,
-                    isFullscreen = srcFs,
-                    itemId = srcId,
-                    presentedTaskIds = emptySet(),
+                    isFullscreen = overviewLiveItemIsFullscreen,
+                    itemId = overviewLiveItemId,
+                    presentedTaskIds = overviewLiveTaskIds,
                 )
-                shellTaskOrganizer.applyTransaction(wct)
-                elevateOverviewHomeLayer()
-            } else if (homeTask != null) {
-                val wct = WindowContainerTransaction()
-                wct.setForceTranslucent(homeTask.token, true)
                 shellTaskOrganizer.applyTransaction(wct)
                 elevateOverviewHomeLayer()
             }
@@ -2088,6 +2129,7 @@ class DesktopTasksController(
         Log.i(
             TAG,
             "enterOverviewSession display=$displayId source=(fs=$srcFs id=$srcId) " +
+                "live=(fs=$overviewLiveItemIsFullscreen id=$overviewLiveItemId tasks=$overviewLiveTaskIds) " +
                 "recentsRunning=$recentsRunning desks=$orderedDeskIds fullscreen=$fullscreenIds",
         )
         return buildOverviewStateSnapshot(
@@ -2240,6 +2282,7 @@ class DesktopTasksController(
             sourceItemId = sourceItemId,
             canCreateDesk = canCreateDesks(userId),
             items = items,
+            liveTaskIds = overviewLiveTaskIds.toSet(),
         )
     }
 
@@ -2262,11 +2305,13 @@ class DesktopTasksController(
     }
 
     /**
-     * Makes the selected desk or fullscreen task live-visible directly beneath the translucent
-     * Launcher window and positions/scales its window surface(s) into [taskTargets].
-     *
-     * Non-selected desks and fullscreen tasks are temporarily hidden so they never bleed through
-     * behind freeform windows or waste GPU cycles.
+     * Presents the selected overview item:
+     * - When viewing the live source item ([overviewLiveItemId]), keeps its live task surfaces
+     *   positioned/scaled into [taskTargets] directly beneath the translucent Launcher window.
+     * - When viewing any other (background/stopped) desk or fullscreen item, hides the live source
+     *   item's SurfaceControl leashes WITHOUT calling `wct.setHidden(true)` (preserving its live
+     *   Surface/WebView state for instant return) and WITHOUT waking stopped background desks
+     *   (Launcher renders them from high-res cached TaskSnapshots instead).
      */
     fun presentOverviewItem(
         displayId: Int,
@@ -2280,59 +2325,69 @@ class DesktopTasksController(
             Log.w(TAG, "presentOverviewItem ignored: no active overview session")
             return false
         }
-        val userId = shellController.currentUserId
-        val repository = userRepositories.getProfile(userId)
 
         val itemChanged =
             overviewPreviewedIsFullscreen != isFullscreen || overviewPreviewedItemId != itemId
-        val previousItemId = overviewPreviewedItemId
+        overviewPreviewedIsFullscreen = isFullscreen
+        overviewPreviewedItemId = itemId
 
-        // When switching to a different desk/fullscreen item, immediately hide the outgoing desk
-        // root and keep restored outgoing windows hidden BEFORE starting the TRANSIT_CHANGE swap
-        // so the old desk can never flash full-size on top of the new desk. Use hide() without
-        // leaving persistent alpha=0f so WM Core can always show() them cleanly on later reuse.
-        if (itemChanged && previousItemId != INVALID_TASK_ID) {
-            val hideOutTx = SurfaceControl.Transaction()
-            val prevLeash = shellTaskOrganizer.getTaskLeash(previousItemId)
-            if (prevLeash != null && prevLeash.isValid) {
-                hideOutTx.hide(prevLeash)
-                overviewSwitchHiddenTaskIds.add(previousItemId)
+        val isViewingLiveItem =
+            overviewLiveItemId != INVALID_TASK_ID &&
+                isFullscreen == overviewLiveItemIsFullscreen &&
+                itemId == overviewLiveItemId
+        val effectiveTargets =
+            if (isViewingLiveItem) {
+                taskTargets.filterKeys { it in overviewLiveTaskIds }
+            } else {
+                emptyMap()
             }
-            hideOutTx.apply()
-        }
 
-        // Restore any previously presented tasks that are no longer part of the target set.
-        val staleTaskIds = overviewPresentedTargets.keys.filter { it !in taskTargets.keys }
+        // Restore any previously presented tasks that are no longer part of the live target set.
+        // When switching away from the live item to a snapshot item, keep them hidden at the
+        // SurfaceControl level only (no WCT setHidden -> no onStop / Surface destruction).
+        val staleTaskIds = overviewPresentedTargets.keys.filter { it !in effectiveTargets.keys }
         for (staleId in staleTaskIds) {
-            restoreSinglePresentedTask(staleId, hideForSwitch = itemChanged)
+            restoreSinglePresentedTask(staleId, hideForSwitch = itemChanged || !isViewingLiveItem)
         }
 
-        // Record new targets and source bounds.
-        overviewSwitchHiddenTaskIds.remove(itemId)
+        if (!isViewingLiveItem && overviewLiveItemId != INVALID_TASK_ID) {
+            val hideLiveTx = SurfaceControl.Transaction()
+            val liveLeash = shellTaskOrganizer.getTaskLeash(overviewLiveItemId)
+            if (liveLeash != null && liveLeash.isValid) {
+                hideLiveTx.hide(liveLeash)
+                overviewSwitchHiddenTaskIds.add(overviewLiveItemId)
+            }
+            hideLiveTx.apply()
+        }
+
+        // Record new live targets and source bounds.
         overviewPresentedHidden.clear()
         overviewPresentedHidden.addAll(hiddenTaskIds)
         overviewPresentedCornerRadiusPx = cornerRadiusPx
-        for ((taskId, targetRect) in taskTargets) {
-            if (targetRect.isEmpty) continue
-            overviewSwitchHiddenTaskIds.remove(taskId)
-            val task = shellTaskOrganizer.getRunningTaskInfo(taskId)
-            if (task != null) {
-                val source = overviewSourceBounds(task)
-                if (!source.isEmpty) {
-                    overviewPresentedSources[taskId] = source
-                    overviewPresentedOriginPositions.putIfAbsent(
-                        taskId,
-                        Point(task.positionInParent.x, task.positionInParent.y),
-                    )
+        if (isViewingLiveItem) {
+            overviewSwitchHiddenTaskIds.remove(itemId)
+            for ((taskId, targetRect) in effectiveTargets) {
+                if (targetRect.isEmpty) continue
+                overviewSwitchHiddenTaskIds.remove(taskId)
+                val task = shellTaskOrganizer.getRunningTaskInfo(taskId)
+                if (task != null) {
+                    val source = overviewSourceBounds(task)
+                    if (!source.isEmpty) {
+                        overviewPresentedSources[taskId] = source
+                        overviewPresentedOriginPositions.putIfAbsent(
+                            taskId,
+                            Point(task.positionInParent.x, task.positionInParent.y),
+                        )
+                    }
                 }
+                overviewPresentedTargets[taskId] = Rect(targetRect)
+                if (isFullscreen) {
+                    overviewPresentedFullscreenIds.add(taskId)
+                } else {
+                    overviewPresentedFullscreenIds.remove(taskId)
+                }
+                DesktopOverviewPresentation.markPresented(taskId)
             }
-            overviewPresentedTargets[taskId] = Rect(targetRect)
-            if (isFullscreen) {
-                overviewPresentedFullscreenIds.add(taskId)
-            } else {
-                overviewPresentedFullscreenIds.remove(taskId)
-            }
-            DesktopOverviewPresentation.markPresented(taskId)
         }
 
         if (overviewDeferApplyUntilRecentsFinish) {
@@ -2346,39 +2401,14 @@ class DesktopTasksController(
             overviewDeferApplyUntilRecentsFinish = false
         }
 
-        if (itemChanged) {
-            overviewPreviewedIsFullscreen = isFullscreen
-            overviewPreviewedItemId = itemId
-
-            val homeTask = getHomeTask(displayId)
-            if (homeTask != null) {
-                overviewHomeForceTranslucentToken = homeTask.token
-                overviewHomeTaskId = homeTask.taskId
-                val wct = WindowContainerTransaction()
-                populateOverviewVisibilityWct(
-                    wct = wct,
-                    displayId = displayId,
-                    isFullscreen = isFullscreen,
-                    itemId = itemId,
-                    presentedTaskIds = taskTargets.keys,
-                )
-                transitions.startTransition(TRANSIT_CHANGE, wct, overviewPreviewTransitionHandler)
-                Log.i(
-                    TAG,
-                    "presentOverviewItem switched preview display=$displayId fs=$isFullscreen " +
-                        "id=$itemId targets=${taskTargets.keys}",
-                )
-            }
-        }
-
         applyAllOverviewPresentations()
         return true
     }
 
     /**
-     * Populates [wct] with the atomic overview visibility state: sets Launcher Home
-     * `forceTranslucent=true`, hides all non-selected desks and fullscreen tasks, unhides the
-     * selected item + its presented tasks, and keeps Home ordered directly on top.
+     * Populates [wct] with the initial overview visibility state: sets Launcher Home
+     * `forceTranslucent=true`, keeps only the already-live source item (if any) visible directly
+     * beneath Home, and hides any other currently-visible containers without waking stopped desks.
      */
     private fun populateOverviewVisibilityWct(
         wct: WindowContainerTransaction,
@@ -2399,26 +2429,30 @@ class DesktopTasksController(
         for (deskId in orderedDeskIds) {
             if (!isFullscreen && deskId == itemId) continue
             val rootInfo = shellTaskOrganizer.getRunningTaskInfo(deskId) ?: continue
+            if (!rootInfo.isVisible) continue
             wct.setHidden(rootInfo.token, true)
             overviewHiddenTokens[deskId] = rootInfo.token
         }
         for (fsId in fullscreenIds) {
             if (isFullscreen && fsId == itemId) continue
             val fsInfo = shellTaskOrganizer.getRunningTaskInfo(fsId) ?: continue
+            if (!fsInfo.isVisible) continue
             wct.setHidden(fsInfo.token, true)
             overviewHiddenTokens[fsId] = fsInfo.token
         }
 
-        val targetInfo = shellTaskOrganizer.getRunningTaskInfo(itemId)
-        if (targetInfo != null) {
-            wct.setHidden(targetInfo.token, false)
-            overviewHiddenTokens.remove(itemId)
-            wct.reorder(targetInfo.token, /* onTop= */ true)
-        }
-        for (taskId in presentedTaskIds) {
-            val childInfo = shellTaskOrganizer.getRunningTaskInfo(taskId) ?: continue
-            wct.setHidden(childInfo.token, false)
-            overviewHiddenTokens.remove(taskId)
+        if (itemId != INVALID_TASK_ID) {
+            val targetInfo = shellTaskOrganizer.getRunningTaskInfo(itemId)
+            if (targetInfo != null) {
+                wct.setHidden(targetInfo.token, false)
+                overviewHiddenTokens.remove(itemId)
+                wct.reorder(targetInfo.token, /* onTop= */ true)
+            }
+            for (taskId in presentedTaskIds) {
+                val childInfo = shellTaskOrganizer.getRunningTaskInfo(taskId) ?: continue
+                wct.setHidden(childInfo.token, false)
+                overviewHiddenTokens.remove(taskId)
+            }
         }
         wct.reorder(homeTask.token, /* onTop= */ true)
     }
@@ -2510,6 +2544,10 @@ class DesktopTasksController(
         overviewSwitchHiddenTaskIds.remove(deskId)
         if (!overviewPreviewedIsFullscreen && overviewPreviewedItemId == deskId) {
             overviewPreviewedItemId = INVALID_TASK_ID
+        }
+        if (!overviewLiveItemIsFullscreen && overviewLiveItemId == deskId) {
+            overviewLiveItemId = INVALID_TASK_ID
+            overviewLiveTaskIds.clear()
         }
         if (DesktopOverviewPresentation.frontDeskId == deskId) {
             DesktopOverviewPresentation.forceSetFrontTask(INVALID_TASK_ID, targetDeskId, displayId)
@@ -2607,6 +2645,11 @@ class DesktopTasksController(
             overviewPreviewedIsFullscreen = false
             overviewPreviewedItemId = INVALID_TASK_ID
         }
+        if (overviewLiveItemIsFullscreen && overviewLiveItemId == taskId) {
+            overviewLiveItemIsFullscreen = false
+            overviewLiveItemId = INVALID_TASK_ID
+            overviewLiveTaskIds.remove(taskId)
+        }
         if (DesktopOverviewPresentation.frontTaskId == taskId && DesktopOverviewPresentation.frontDeskId == INVALID_TASK_ID) {
             DesktopOverviewPresentation.forceSetFrontTask(taskId, targetDeskId, displayId)
         }
@@ -2650,8 +2693,13 @@ class DesktopTasksController(
         }
         overviewHiddenTokens.remove(taskId)
         overviewSwitchHiddenTaskIds.remove(taskId)
+        overviewLiveTaskIds.remove(taskId)
         if (overviewPreviewedIsFullscreen && overviewPreviewedItemId == taskId) {
             overviewPreviewedItemId = INVALID_TASK_ID
+        }
+        if (overviewLiveItemIsFullscreen && overviewLiveItemId == taskId) {
+            overviewLiveItemIsFullscreen = false
+            overviewLiveItemId = INVALID_TASK_ID
         }
         return try {
             val removed = ActivityTaskManager.getService().removeTask(taskId)
@@ -2697,6 +2745,8 @@ class DesktopTasksController(
         val repository = userRepositories.getProfile(userId)
 
         // 1. Restore all presented surfaces and drop Home task layer back to normal bottom Z.
+        val wasLiveSameDesk =
+            !isFullscreen && !overviewLiveItemIsFullscreen && itemId == overviewLiveItemId
         restoreAllPresentedTasks()
         resetOverviewHomeLayer(displayId)
 
@@ -2709,6 +2759,9 @@ class DesktopTasksController(
         }
         overviewPreviewedIsFullscreen = false
         overviewPreviewedItemId = INVALID_TASK_ID
+        overviewLiveItemIsFullscreen = false
+        overviewLiveItemId = INVALID_TASK_ID
+        overviewLiveTaskIds.clear()
         overviewDeferApplyUntilRecentsFinish = false
 
         val wct = WindowContainerTransaction()
@@ -2776,6 +2829,11 @@ class DesktopTasksController(
         }
         val transition = transitions.startTransition(TRANSIT_TO_FRONT, wct, /* handler= */ null)
         runOnTransitStart(transition)
+        if (wasLiveSameDesk) {
+            // The live source desk was never hidden during overview, so TRANSIT_TO_FRONT may not
+            // report its tiled pair as newly brought-to-front; restore its divider explicitly.
+            snapController.onDeskSwitchAnimationEnded(displayId, itemId)
+        }
         return true
     }
 
@@ -2793,6 +2851,9 @@ class DesktopTasksController(
         DesktopOverviewPresentation.setOverviewSessionActive(false)
         overviewPreviewedIsFullscreen = false
         overviewPreviewedItemId = INVALID_TASK_ID
+        overviewLiveItemIsFullscreen = false
+        overviewLiveItemId = INVALID_TASK_ID
+        overviewLiveTaskIds.clear()
         overviewDeferApplyUntilRecentsFinish = false
 
         val wct = WindowContainerTransaction()
@@ -2882,6 +2943,12 @@ class DesktopTasksController(
         t.apply()
     }
 
+    private fun isOverviewViewingLiveItem(): Boolean =
+        overviewLiveItemId != INVALID_TASK_ID &&
+            overviewPreviewedIsFullscreen == overviewLiveItemIsFullscreen &&
+            overviewPreviewedItemId == overviewLiveItemId &&
+            overviewLiveTaskIds.isNotEmpty()
+
     private fun applyOverviewTransformsToTransaction(transaction: SurfaceControl.Transaction) {
         // Keep RootHomeTask above previewed desks and fullscreen tasks in SurfaceFlinger +
         // InputDispatcher: TaskDisplayArea.assignRootTaskOrdering normally forces home tasks to
@@ -2895,13 +2962,25 @@ class DesktopTasksController(
                 transaction.show(homeLeash)
             }
         }
-        // Also ensure the previewed desk root leash stays shown (mFinishTransaction of a finishing
-        // RecentsTransition can otherwise hide the pausing desk root).
-        if (!overviewPreviewedIsFullscreen && overviewPreviewedItemId != INVALID_TASK_ID) {
-            val deskLeash = shellTaskOrganizer.getTaskLeash(overviewPreviewedItemId)
-            if (deskLeash != null && deskLeash.isValid) {
-                transaction.setAlpha(deskLeash, 1f)
-                transaction.show(deskLeash)
+        val viewingLive = isOverviewViewingLiveItem()
+        if (viewingLive) {
+            // Ensure the live source desk root leash stays shown (mFinishTransaction of a finishing
+            // RecentsTransition can otherwise hide the pausing desk root).
+            if (!overviewLiveItemIsFullscreen && overviewLiveItemId != INVALID_TASK_ID) {
+                overviewSwitchHiddenTaskIds.remove(overviewLiveItemId)
+                val deskLeash = shellTaskOrganizer.getTaskLeash(overviewLiveItemId)
+                if (deskLeash != null && deskLeash.isValid) {
+                    transaction.setAlpha(deskLeash, 1f)
+                    transaction.show(deskLeash)
+                }
+            }
+        } else if (overviewLiveItemId != INVALID_TASK_ID) {
+            // While browsing snapshot-only background desks, hide the live source item's surface
+            // without changing WM Core visibility so its Activities never receive onStop().
+            val liveLeash = shellTaskOrganizer.getTaskLeash(overviewLiveItemId)
+            if (liveLeash != null && liveLeash.isValid) {
+                transaction.hide(liveLeash)
+                overviewSwitchHiddenTaskIds.add(overviewLiveItemId)
             }
         }
         for ((taskId, target) in overviewPresentedTargets) {
@@ -2923,6 +3002,14 @@ class DesktopTasksController(
                 transaction.setCornerRadius(leash, overviewPresentedCornerRadiusPx / scaleX)
             }
             transaction.show(leash)
+        }
+        for (hiddenId in overviewPresentedHidden) {
+            if (hiddenId in overviewPresentedTargets) continue
+            val leash = shellTaskOrganizer.getTaskLeash(hiddenId)
+            if (leash != null && leash.isValid) {
+                transaction.hide(leash)
+                overviewSwitchHiddenTaskIds.add(hiddenId)
+            }
         }
     }
 
