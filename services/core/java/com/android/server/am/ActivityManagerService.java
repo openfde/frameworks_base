@@ -5968,7 +5968,7 @@ public class ActivityManagerService extends IActivityManager.Stub
         }
 
         String version = SystemProperties.get("persist.compatible_version","");
-        String fdeVersion = SystemProperties.get("ro.openfde.version","");
+        String fdeVersion = SystemProperties.get("ro.vendor.system.version","");
         Slog.w(TAG, "version: " + version + " , fdeVersion: "+fdeVersion);
 
         if(!version.equals(fdeVersion)){
@@ -5981,7 +5981,7 @@ public class ActivityManagerService extends IActivityManager.Stub
 
         CompatibleDatabaseHelper db = new CompatibleDatabaseHelper(mContext);
         db.readCompatibles();
-        SystemProperties.set("fde.boot_completed", "1");
+        SystemProperties.set("vendor.sys.boot_completed", "1");
 
         // Let system services know.
         mSystemServiceManager.startBootPhase(t, SystemService.PHASE_BOOT_COMPLETED);

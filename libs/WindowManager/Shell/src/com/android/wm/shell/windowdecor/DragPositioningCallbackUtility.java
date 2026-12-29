@@ -122,7 +122,8 @@ public class DragPositioningCallbackUtility {
             return false;
         }
         final String packageName = component.getPackageName();
-        final String recordPackageName = SystemProperties.get("com.fde.record.package", "null");
+        final String recordPackageName = SystemProperties.get("vendor.sys.record_package",
+                SystemProperties.get("com.fde.record.package", "null"));
         // Package-level config (empty activity name), same as Android 14.
         if (TextUtils.equals(recordPackageName, packageName)
                 || TextUtils.equals(CompatibleConfig.queryStringValueData(sCompatibleConfigContext,

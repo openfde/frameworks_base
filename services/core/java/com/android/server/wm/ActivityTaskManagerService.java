@@ -2686,7 +2686,7 @@ public class ActivityTaskManagerService extends IActivityTaskManager.Stub {
             // (taskplugin) and recents (systemuiplugin) both go through
             // ActivityManager.getRunningTasks -> this API, so filter them here
             // and keep the app side free of hiding hacks.
-            // Switch: persist.fde.warm.tasks
+            // Switch: persist.vendor.sys.keepalive.tasks
             if (!list.isEmpty() && FdeWarmHostConfig.tasks()) {
                 list.removeIf(info -> {
                     final Task task = mRootWindowContainer.anyTaskForId(info.taskId);

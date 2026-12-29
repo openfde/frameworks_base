@@ -2756,7 +2756,8 @@ static void nativeSetMaximumObscuringOpacityForTouch(JNIEnv* env, jobject native
 // device at a time, and injected events normally do not match the active device), which turns into
 // an endless event loop that hangs the whole framework.
 static bool shouldInjectMotionEventAsTouch(jint callerPid) {
-    if (!property_get_bool("fde.inject_as_touch", false)) {
+    if (!property_get_bool("vendor.sys.inject_as_touch", false) &&
+        !property_get_bool("fde.inject_as_touch", false)) {
         return false;
     }
     // Injections issued by system_server itself - the accessibility input filter re-sending every
@@ -2792,7 +2793,7 @@ static jint nativeInjectInputEvent(JNIEnv* env, jobject nativeImplObj, jobject i
             return static_cast<jint>(InputEventInjectionResult::FAILED);
         }
 
-        // FDE KeyAssist: when fde.inject_as_touch is enabled, feed application injections into the
+        // FDE KeyAssist: when inject-as-touch is enabled, feed application injections into the
         // input reader's EventHub pipe so that they are processed like raw touchscreen events
         // instead of being injected into the dispatcher. This lets a privileged app simulate extra
         // fingers. Injections coming from system_server keep using the dispatcher below.

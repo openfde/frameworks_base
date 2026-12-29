@@ -807,7 +807,7 @@ public final class DisplayManagerService extends SystemService {
         publishLocalService(DisplayManagerInternal.class, localService);
 
         new OpenfdeDisplayModeClient(mHandler, mode -> {
-            if (SystemProperties.getBoolean("persist.openfde.auto_resolution", true)) {
+            if (SystemProperties.getBoolean("persist.vendor.sys.auto_resolution", true)) {
                 setUserPreferredDisplayModeInternal(Display.DEFAULT_DISPLAY, mode);
             }
         }, position -> {

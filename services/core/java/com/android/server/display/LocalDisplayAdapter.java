@@ -589,7 +589,7 @@ final class LocalDisplayAdapter extends DisplayAdapter {
             // through DpiX/DpiY. The framework only applies the HWC hint; if HWC
             // has not provided a valid DPI yet, fall back to the original AOSP
             // DensityMapping / static density path below.
-            if (SystemProperties.getBoolean("persist.openfde.density_by_width", true)
+            if (SystemProperties.getBoolean("persist.vendor.sys.density_by_width", true)
                     && mStaticDisplayInfo.isInternal && mInfo != null && mInfo.xDpi > 0) {
                 final int density = (int) (mInfo.xDpi + 0.5f);
                 Slog.i(TAG, "OpenFDE: logical density " + density + " from HWC");

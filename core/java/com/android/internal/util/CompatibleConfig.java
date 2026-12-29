@@ -97,8 +97,8 @@ public class CompatibleConfig {
         context.getDisplay().getRealMetrics(dm);
         int screenWidth = dm.widthPixels;
         int screenHeight = dm.heightPixels;
-//        int screenWidth = SystemProperties.getInt("openfde.display_width", DESIGN_WIDTH);
-//        int screenHeight = SystemProperties.getInt("openfde.display_height", DESIGN_HEIGHT);
+//        int screenWidth = SystemProperties.getInt("vendor.sys.display_width", DESIGN_WIDTH);
+//        int screenHeight = SystemProperties.getInt("vendor.sys.display_height", DESIGN_HEIGHT);
 
         // Calculate independent scaling ratios for width and height
         float widthRatio = (float) screenWidth / DESIGN_WIDTH;
@@ -226,7 +226,7 @@ public class CompatibleConfig {
 
     public static String queryStringValueData(Context context, String keyCode , String packageName) {
         String result = null;
-        String fdebootCompleted = SystemProperties.get("fde.boot_completed", "0");
+        String fdebootCompleted = SystemProperties.get("vendor.sys.boot_completed", "0");
         Slog.d(TAG,"queryValueDataBySharedMemory fdebootCompleted: " + fdebootCompleted + ",keyCode: " + keyCode + ",packageName: " + packageName);
 
         if (fdebootCompleted.equals("1")) {
@@ -239,7 +239,7 @@ public class CompatibleConfig {
 
     public static String queryStringValueData(Context context, String keyCode ,String packageName,  String activityName) {
         String result = null;
-        String fdebootCompleted = SystemProperties.get("fde.boot_completed", "0");
+        String fdebootCompleted = SystemProperties.get("vendor.sys.boot_completed", "0");
         Slog.d(TAG,"queryValueDataBySharedMemory fdebootCompleted: " + fdebootCompleted + ",keyCode: " + keyCode + ",packageName: " + packageName+ ",activityName: " + activityName);
 
         if (fdebootCompleted.equals("1")) {

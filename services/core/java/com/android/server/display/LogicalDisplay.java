@@ -590,7 +590,7 @@ final class LogicalDisplay {
             // external displays so the HWC hint is consumed here. If HWC has no
             // valid DPI yet, fall back to AOSP's calculateBaseDensity().
             if (deviceInfo.densityDpi <= 0
-                    && SystemProperties.getBoolean("persist.openfde.density_by_width", true)
+                    && SystemProperties.getBoolean("persist.vendor.sys.density_by_width", true)
                     && deviceInfo.type == Display.TYPE_EXTERNAL && deviceInfo.xDpi > 0) {
                 final int externalDensity = (int) (deviceInfo.xDpi + 0.5f);
                 mBaseDisplayInfo.logicalDensityDpi = externalDensity;

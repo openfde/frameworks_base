@@ -1468,7 +1468,7 @@ public class InputManagerService extends IInputManager.Stub
             throw new IllegalArgumentException("Invalid pointer capture mode " + mode);
         }
         final int callingUid = Binder.getCallingUid();
-        if (SystemProperties.getBoolean("persist.openfde.todesk_input_probe", false)) {
+        if (SystemProperties.getBoolean("persist.vendor.sys.todesk_input_probe", false)) {
             Slog.i("fde_input_probe", "requestPointerCapture: pid=" + Binder.getCallingPid()
                     + " uid=" + callingUid + " mode=" + mode);
         }
@@ -1570,11 +1570,11 @@ public class InputManagerService extends IInputManager.Stub
     }
 
     private void showPointerCaptureHint(String reason, boolean force) {
-        if (!SystemProperties.getBoolean("persist.openfde.auto_pointer_hint_enabled", true)) {
+        if (!SystemProperties.getBoolean("persist.vendor.sys.auto_pointer_hint_enabled", true)) {
             return;
         }
         final long throttleMs = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_hint_throttle_ms", 10000L);
+                "persist.vendor.sys.auto_pointer_hint_throttle_ms", 10000L);
         final long now = SystemClock.elapsedRealtime();
         synchronized (mAutoPointerLock) {
             if (!force && throttleMs > 0 && now - mLastCaptureHintAtMs < throttleMs) {
@@ -1611,7 +1611,7 @@ public class InputManagerService extends IInputManager.Stub
 
     private boolean isAutoPointerTargetUid(int uid) {
         final String packages = SystemProperties.get(
-                "persist.openfde.auto_pointer_packages", AUTO_POINTER_PACKAGES_DEFAULT);
+                "persist.vendor.sys.auto_pointer_packages", AUTO_POINTER_PACKAGES_DEFAULT);
         synchronized (mAutoPointerLock) {
             if (!packages.equals(mAutoPointerPackagesCached)) {
                 mAutoPointerPackagesCached = packages;
@@ -1680,11 +1680,11 @@ public class InputManagerService extends IInputManager.Stub
         }
 
         final long d1 = delayOverrideMs >= 0 ? delayOverrideMs
-                : SystemProperties.getLong("persist.openfde.auto_pointer_delay_ms", 5000L);
+                : SystemProperties.getLong("persist.vendor.sys.auto_pointer_delay_ms", 5000L);
         final long settleMs = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_focus_settle_ms", 80L);
+                "persist.vendor.sys.auto_pointer_focus_settle_ms", 80L);
         final long firstMoveGap = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_first_move_gap_ms", 80L);
+                "persist.vendor.sys.auto_pointer_first_move_gap_ms", 80L);
         Slog.d("fde_mouse_probe", "auto-pointer: schedule focus cycle + mouse move"
                 + " delay=" + d1 + " settle=" + settleMs + " firstMoveGap=" + firstMoveGap);
 
@@ -1696,9 +1696,9 @@ public class InputManagerService extends IInputManager.Stub
         // The window is short and its exact timing varies, so use several closely-spaced
         // rounds instead of a single one to reliably hit it.
         final int rounds = SystemProperties.getInt(
-                "persist.openfde.auto_pointer_move_rounds", 8);
+                "persist.vendor.sys.auto_pointer_move_rounds", 8);
         final long roundGap = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_move_round_gap_ms", 100L);
+                "persist.vendor.sys.auto_pointer_move_round_gap_ms", 100L);
         final long firstMoveAt = d1 + settleMs + firstMoveGap;
         for (int i = 0; i < rounds; i++) {
             mHandler.postDelayed(
@@ -1732,12 +1732,12 @@ public class InputManagerService extends IInputManager.Stub
     private void noteAutoPointerCaptureRequest(
             IBinder token, int uid, boolean allowDuringCooldown) {
         if (!SystemProperties.getBoolean(
-                "persist.openfde.auto_pointer_confirm_enabled", true)) {
+                "persist.vendor.sys.auto_pointer_confirm_enabled", true)) {
             maybeScheduleAutoPointerModeSwitch(allowDuringCooldown);
             return;
         }
         final long timeoutMs = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_confirm_timeout_ms", 10_000L);
+                "persist.vendor.sys.auto_pointer_confirm_timeout_ms", 10_000L);
         final long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : 10_000L;
         synchronized (mAutoPointerLock) {
             final long now = SystemClock.elapsedRealtime();
@@ -1775,7 +1775,7 @@ public class InputManagerService extends IInputManager.Stub
                 return -1;
             }
             final long timeoutMs = SystemProperties.getLong(
-                    "persist.openfde.auto_pointer_confirm_timeout_ms", 10_000L);
+                    "persist.vendor.sys.auto_pointer_confirm_timeout_ms", 10_000L);
             final long effectiveTimeoutMs = timeoutMs > 0 ? timeoutMs : 10_000L;
             if (SystemClock.elapsedRealtime() - mAutoPointerPendingAtMs > effectiveTimeoutMs) {
                 cancelAutoPointerPendingLocked();
@@ -1789,7 +1789,7 @@ public class InputManagerService extends IInputManager.Stub
 
     private void scheduleConfirmedAutoPointerModeSwitch(boolean force) {
         final long delay = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_confirmed_delay_ms", 4000L);
+                "persist.vendor.sys.auto_pointer_confirmed_delay_ms", 4000L);
         final long effectiveDelay = delay >= 0 ? delay : 0L;
         Slog.d("fde_mouse_probe", "auto-pointer: device confirmation from target uid,"
                 + " schedule confirmed focus cycle + mouse move delay=" + effectiveDelay);
@@ -1806,7 +1806,7 @@ public class InputManagerService extends IInputManager.Stub
     private void scheduleTempUncaptureClearLocked(IBinder token) {
         cancelTempUncaptureClearLocked();
         final long graceMs = SystemProperties.getLong(
-                "persist.openfde.uncapture_session_end_grace_ms", 1500L);
+                "persist.vendor.sys.uncapture_session_end_grace_ms", 1500L);
         mTempUncaptureClearRunnable = () -> {
             synchronized (mAutoPointerLock) {
                 if (mTempUncaptureActive && token.equals(mAutoPointerCapturedToken)) {
@@ -1849,13 +1849,13 @@ public class InputManagerService extends IInputManager.Stub
 
     private void schedulePostRestoreMouseMotion() {
         final long settleMs = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_focus_settle_ms", 80L);
+                "persist.vendor.sys.auto_pointer_focus_settle_ms", 80L);
         final long firstMoveGap = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_first_move_gap_ms", 80L);
+                "persist.vendor.sys.auto_pointer_first_move_gap_ms", 80L);
         final int rounds = SystemProperties.getInt(
-                "persist.openfde.auto_pointer_move_rounds", 8);
+                "persist.vendor.sys.auto_pointer_move_rounds", 8);
         final long roundGap = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_move_round_gap_ms", 100L);
+                "persist.vendor.sys.auto_pointer_move_round_gap_ms", 100L);
         final long firstMoveAt = settleMs + firstMoveGap;
         Slog.d("fde_mouse_probe", "auto-pointer: schedule post-restore mouse motion"
                 + " rounds=" + rounds + " firstAt=" + firstMoveAt + " gap=" + roundGap);
@@ -1935,7 +1935,7 @@ public class InputManagerService extends IInputManager.Stub
 
     private void scheduleTempCaptureRestore(IBinder token, int mode) {
         final long timeoutMs = SystemProperties.getLong(
-                "persist.openfde.uncapture_timeout_ms", 0L);
+                "persist.vendor.sys.uncapture_timeout_ms", 0L);
         if (timeoutMs <= 0 || mode == View.POINTER_CAPTURE_MODE_UNCAPTURED) {
             return;
         }
@@ -1956,7 +1956,7 @@ public class InputManagerService extends IInputManager.Stub
             return;
         }
         final long settleMs = SystemProperties.getLong(
-                "persist.openfde.auto_pointer_focus_settle_ms", 80L);
+                "persist.vendor.sys.auto_pointer_focus_settle_ms", 80L);
         final WindowManagerInternal wmi =
                 LocalServices.getService(WindowManagerInternal.class);
         final IBinder windowToken = wmi != null
@@ -3244,7 +3244,7 @@ public class InputManagerService extends IInputManager.Stub
         if (packageName == null || packageName.isEmpty() || "<null>".equals(packageName)) {
             return;
         }
-        if (!"1".equals(SystemProperties.get("fde.boot_completed", "0"))) {
+        if (!"1".equals(SystemProperties.get("vendor.sys.boot_completed", "0"))) {
             return;
         }
         if (packageName.equals(mLastHoverAppliedPackage)) {
@@ -3260,14 +3260,14 @@ public class InputManagerService extends IInputManager.Stub
                     mContext, "isTurnOffSimulatedTouch", packageName);
             clickAsTouch = !"true".equals(cfg);
         }
-        final String cur = SystemProperties.get("fde.click_as_touch", "true");
+        final String cur = SystemProperties.get("vendor.sys.click_as_touch", "true");
         if (!cur.equals(String.valueOf(clickAsTouch))) {
-            SystemProperties.set("fde.click_as_touch", String.valueOf(clickAsTouch));
+            SystemProperties.set("vendor.sys.click_as_touch", String.valueOf(clickAsTouch));
             Slog.d(TAG, "hover window=" + packageName + " display=" + displayId
                     + " set click_as_touch=" + clickAsTouch);
         }
         Slog.d(TAG, "hover mLastHoverAppliedPackage=" + mLastHoverAppliedPackage + " display=" + displayId
-                    + " fde.click_as_touch=" + clickAsTouch);
+                    + " vendor.sys.click_as_touch=" + clickAsTouch);
     }
 
     // Native callback.
@@ -3697,7 +3697,7 @@ public class InputManagerService extends IInputManager.Stub
                 return true;
             }
             final String packages = SystemProperties.get(
-                    "persist.openfde.auto_pointer_packages", AUTO_POINTER_PACKAGES_DEFAULT);
+                    "persist.vendor.sys.auto_pointer_packages", AUTO_POINTER_PACKAGES_DEFAULT);
             for (String name : packages.split(",")) {
                 final String pkg = name.trim();
                 if (!pkg.isEmpty() && focusedName.contains(pkg)) {

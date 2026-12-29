@@ -119,7 +119,7 @@ class DisplayWindowSettings {
     // (boot or external display attach). Runtime Settings changes after this
     // point continue to work normally.
     void clearDensityOverrideOnDisplayAttachLocked(@NonNull DisplayContent dc) {
-        if (!SystemProperties.getBoolean("persist.openfde.density_by_width", true)) {
+        if (!SystemProperties.getBoolean("persist.vendor.sys.density_by_width", true)) {
             return;
         }
         final DisplayInfo info = dc.getDisplayInfo();

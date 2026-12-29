@@ -1201,7 +1201,7 @@ class RecentTasks {
         // FDE: warm hosts never enter recents. Their only purpose is to have
         // the activity (and its surface) ready in advance; the flag is cleared
         // on claim and the task then behaves like any other task.
-        // Switch: persist.fde.warm.recents
+        // Switch: persist.vendor.sys.keepalive.recents
         if (task.isFdeWarmHost() && FdeWarmHostConfig.recents()) {
             if (DEBUG_RECENTS) Slog.d(TAG_RECENTS, "addRecent: skip warm host " + task);
             return;

@@ -2459,7 +2459,7 @@ class Task extends TaskFragment {
         // They are pre-created 1x1 shells that are invisible and not
         // interactive, so there is no reason to clamp them to 220dp. Once
         // claimed the flag is cleared and the normal constraint applies again.
-        // Switch: persist.fde.warm.size
+        // Switch: persist.vendor.sys.keepalive.size
         if (isFdeWarmHost() && FdeWarmHostConfig.size()) {
             return;
         }

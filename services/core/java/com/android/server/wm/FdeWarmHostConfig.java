@@ -28,13 +28,13 @@ import android.os.SystemProperties;
  * cause problems on its own, so they are split into independent switches for
  * easy bisection.
  *
- * <p>All switches are {@code persist.fde.warm.*} properties and take effect
+ * <p>All switches are {@code persist.vendor.sys.keepalive.*} properties and take effect
  * immediately (no reboot needed):
  * <pre>
- *   adb shell setprop persist.fde.warm.enable  1|0   master switch (0 = no exceptions at all)
- *   adb shell setprop persist.fde.warm.recents 1|0   keep warm tasks out of recents
- *   adb shell setprop persist.fde.warm.tasks   1|0   keep warm tasks out of getTasks (dock)
- *   adb shell setprop persist.fde.warm.size    1|0   allow warm tasks below the freeform minimum (1dp)
+ *   adb shell setprop persist.vendor.sys.keepalive.enable  1|0   master switch (0 = no exceptions at all)
+ *   adb shell setprop persist.vendor.sys.keepalive.recents 1|0   keep warm tasks out of recents
+ *   adb shell setprop persist.vendor.sys.keepalive.tasks   1|0   keep warm tasks out of getTasks (dock)
+ *   adb shell setprop persist.vendor.sys.keepalive.size    1|0   allow warm tasks below the freeform minimum (1dp)
  * </pre>
  *
  * <p>Note: focus is intentionally NOT handled here. Making warm hosts
@@ -46,7 +46,7 @@ import android.os.SystemProperties;
  */
 final class FdeWarmHostConfig {
 
-    private static final String PREFIX = "persist.fde.warm.";
+    private static final String PREFIX = "persist.vendor.sys.keepalive.";
 
     private FdeWarmHostConfig() {
     }
