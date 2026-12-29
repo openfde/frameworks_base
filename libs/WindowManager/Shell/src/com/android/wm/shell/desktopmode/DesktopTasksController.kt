@@ -2185,7 +2185,13 @@ class DesktopTasksController(
             val zOrderedTaskIds = repository.getFreeformTasksIdsInDeskInZOrder(deskId)
             val windows = ArrayList<OverviewTaskSnapshot>(zOrderedTaskIds.size)
             for (taskId in zOrderedTaskIds) {
-                val info = shellTaskOrganizer.getRunningTaskInfo(taskId) ?: runningById[taskId] ?: continue
+                // runningById comes from queryRunningTasks() -> ActivityTaskManager.getTasks(),
+                // which already filters FDE warm-host placeholder tasks (FdeWarmHostConfig.tasks()).
+                // ShellTaskOrganizer still tracks those tasks, so never fall back to it when the
+                // filtered list does not contain taskId: otherwise 1x1 warm hosts leak into
+                // overview as huge blank cards.
+                val filteredInfo = runningById[taskId] ?: continue
+                val info = shellTaskOrganizer.getRunningTaskInfo(taskId) ?: filteredInfo
                 val bounds = overviewSourceBounds(info)
                 if (bounds.isEmpty) continue
                 val isMinimized = repository.isMinimizedTaskInDesk(taskId, deskId)
@@ -2211,7 +2217,8 @@ class DesktopTasksController(
         }
 
         for (taskId in fullscreenIds) {
-            val info = shellTaskOrganizer.getRunningTaskInfo(taskId) ?: runningById[taskId] ?: continue
+            val filteredInfo = runningById[taskId] ?: continue
+            val info = shellTaskOrganizer.getRunningTaskInfo(taskId) ?: filteredInfo
             val bounds = overviewSourceBounds(info)
             val label = resolveTaskLabel(info)
             val pkg = info.baseActivity?.packageName ?: info.topActivity?.packageName ?: ""

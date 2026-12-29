@@ -300,6 +300,9 @@ static void SurfaceTexture_init(JNIEnv* env, jobject thiz, jboolean isDetached, 
 
 static void SurfaceTexture_setPackageName(JNIEnv *env, jobject thiz, jstring opPackageName)
 {
+    if (opPackageName == nullptr) {
+        return;
+    }
     sp<SurfaceTextureType> surfaceTexture(SurfaceTexture_getSurfaceTexture(env, thiz));
     ScopedUtfChars opPackageNameUtf(env, opPackageName);
     surfaceTexture->setPackageName(String8(opPackageNameUtf.c_str()));
