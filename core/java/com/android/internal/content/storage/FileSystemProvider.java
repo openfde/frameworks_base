@@ -77,7 +77,9 @@ import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
-
+import java.nio.file.Paths;
+import java.util.stream.Collectors;
+import java.util.stream.Stream;
 /**
  * A helper class for {@link android.provider.DocumentsProvider} to perform file operations on local
  * files.
@@ -128,6 +130,15 @@ public abstract class FileSystemProvider extends DocumentsProvider {
     protected abstract String getDocIdForFile(File file) throws FileNotFoundException;
 
     protected abstract Uri buildNotificationUri(String docId);
+
+    private static native List<File> nativeSearchFiles(
+            String startDir, String keyword);
+
+    private static native FileEntry[] nativeListFiles(String parentPath);
+
+    private static native List<File> nativeListScanFiles(String parentPath);
+
+    private static native String nativeListFilesEfficient(String parentPath);
 
     /**
      * Callback indicating that the given document has been modified. This gives
@@ -433,6 +444,8 @@ public abstract class FileSystemProvider extends DocumentsProvider {
 
     protected Cursor queryChildDocuments(String documentId, String[] projection, String sortOrder,
             boolean includeHidden) throws FileNotFoundException {
+        Log.d(TAG,"bella_doc queryChildDocuments  ,sortOrder "+sortOrder + ",timestamp " + System.currentTimeMillis());
+
         final File parent = getFileForDocId(documentId);
         final MatrixCursor result = new DirectoryCursor(
                 resolveProjection(projection), documentId, parent);
@@ -441,17 +454,32 @@ public abstract class FileSystemProvider extends DocumentsProvider {
             Log.w(TAG, '"' + documentId + "\" is not a directory");
             return result;
         }
-
+        Log.d(TAG,"bella_doc queryChildDocuments  ,includeHidden "+includeHidden + ",timestamp " + System.currentTimeMillis());
         if (!includeHidden && shouldHideDocument(documentId)) {
             Log.w(TAG, "Queried directory \"" + documentId + "\" is hidden");
             return result;
         }
 
-        for (File file : FileUtils.listFilesOrEmpty(parent)) {
-            if (!includeHidden && shouldHideDocument(file)) continue;
+        long timestamp = System.currentTimeMillis();
+        Log.d(TAG,"bella_doc queryChildDocuments  ,documentId "+documentId + ",timestamp " + timestamp);
 
-            includeFile(result, null, file);
+        FileEntry[] entries = nativeListFiles(parent.getAbsolutePath());
+        Log.d(TAG,"bella_doc queryChildDocuments111  ,documentId "+documentId + ",tap "+(System.currentTimeMillis() - timestamp));
+        final FileColumnIndexes indexes = new FileColumnIndexes(result);
+        if (entries != null) {
+            for (FileEntry entry : entries) {
+                if (!includeHidden && shouldHideDocument(new File(entry.path))) continue;
+                includeFile(result, entry, indexes);
+            }
         }
+
+//        for (File file : FileUtils.listFilesOrEmpty(parent)) {
+//            if (!includeHidden && shouldHideDocument(file)) continue;
+//
+//            includeFile(result, null, file);
+//        }
+        long curtamp = System.currentTimeMillis();
+        Log.d(TAG,"bella_doc queryChildDocuments222  ,documentId "+documentId + ",tap "+(curtamp - timestamp));
 
         return result;
     }
@@ -477,41 +505,70 @@ public abstract class FileSystemProvider extends DocumentsProvider {
     protected final Cursor querySearchDocuments(File folder, String[] projection,
             Set<String> exclusion, Bundle queryArgs) throws FileNotFoundException {
         final MatrixCursor result = new MatrixCursor(resolveProjection(projection));
-
-        int maxResults = DEFAULT_SEARCH_RESULT_LIMIT;
-        if (Flags.useFileSystemProviderSearchLimits()) {
-            maxResults = queryArgs.getInt(ContentResolver.QUERY_ARG_LIMIT,
-                    DEFAULT_SEARCH_RESULT_LIMIT);
-            if (maxResults > MAX_SEARCH_RESULT_LIMIT) {
-                maxResults = MAX_SEARCH_RESULT_LIMIT;
-            } else if (maxResults < 0) {
-                maxResults = DEFAULT_SEARCH_RESULT_LIMIT;
-            }
+//        String path = folder.getAbsolutePath();
+//        Log.d(TAG,"bella_doc querySearchDocuments  ,path "+path + ",timestamp " + System.currentTimeMillis());
+//        int maxResults = DEFAULT_SEARCH_RESULT_LIMIT;
+//        if (Flags.useFileSystemProviderSearchLimits()) {
+//            maxResults = queryArgs.getInt(ContentResolver.QUERY_ARG_LIMIT,
+//                    DEFAULT_SEARCH_RESULT_LIMIT);
+//            if (maxResults > MAX_SEARCH_RESULT_LIMIT) {
+//                maxResults = MAX_SEARCH_RESULT_LIMIT;
+//            } else if (maxResults < 0) {
+//                maxResults = DEFAULT_SEARCH_RESULT_LIMIT;
+//            }
+//        }
+//
+//        // We'll be a running a BFS here.
+//        final Queue<File> pending = new ArrayDeque<>();
+//        pending.offer(folder);
+//
+//        while (!pending.isEmpty() && result.getCount() < maxResults) {
+//            final File file = pending.poll();
+//
+//            // Skip hidden documents (both files and directories)
+//            if (shouldHideDocument(file)) continue;
+//
+//            if (file.isDirectory()) {
+//                for (File child : FileUtils.listFilesOrEmpty(file)) {
+//                    pending.offer(child);
+//                }
+//            }
+//
+//            if (exclusion.contains(file.getAbsolutePath())) continue;
+//
+//            if (matchSearchQueryArguments(file, queryArgs)) {
+//                includeFile(result, null, file);
+//            }
+//        }
+//
+//        final String[] handledQueryArgs = DocumentsContract.getHandledQueryArguments(queryArgs);
+//        if (handledQueryArgs.length > 0) {
+//            final Bundle extras = new Bundle();
+//            extras.putStringArray(ContentResolver.EXTRA_HONORED_ARGS, handledQueryArgs);
+//            result.setExtras(extras);
+//        }
+        String path = folder.getAbsolutePath();
+        String documentId = queryArgs.getString("documentId").replaceAll("primary:","");
+        String newPath = path;
+        if(documentId !=null){
+            newPath = path + "/"+documentId;
         }
-
         // We'll be a running a BFS here.
+        File newFile = new File(newPath);
         final Queue<File> pending = new ArrayDeque<>();
-        pending.offer(folder);
-
-        while (!pending.isEmpty() && result.getCount() < maxResults) {
-            final File file = pending.poll();
-
-            // Skip hidden documents (both files and directories)
-            if (shouldHideDocument(file)) continue;
-
-            if (file.isDirectory()) {
-                for (File child : FileUtils.listFilesOrEmpty(file)) {
-                    pending.offer(child);
-                }
-            }
-
-            if (exclusion.contains(file.getAbsolutePath())) continue;
-
-            if (matchSearchQueryArguments(file, queryArgs)) {
+        pending.offer(newFile);
+        long timestamp = System.currentTimeMillis();
+        try{
+            Log.d(TAG,"bella_doc querySearchDocuments  ,documentId "+documentId + ",timestamp " + timestamp);
+            List<File> matchedPaths = nativeSearchFiles(Paths.get(newFile.getAbsolutePath()).toString(), queryArgs.getString(DocumentsContract.QUERY_ARG_DISPLAY_NAME));
+            for (File file : matchedPaths) {
                 includeFile(result, null, file);
             }
+        } catch (Exception e) {
+            e.printStackTrace();
         }
-
+        long curtamp = System.currentTimeMillis();
+        Log.d(TAG,"bella_doc querySearchDocuments  ,documentId "+documentId + ",tap "+(curtamp - timestamp));
         final String[] handledQueryArgs = DocumentsContract.getHandledQueryArguments(queryArgs);
         if (handledQueryArgs.length > 0) {
             final Bundle extras = new Bundle();
@@ -762,8 +819,10 @@ public abstract class FileSystemProvider extends DocumentsProvider {
         queryArgs.putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, selectionArgs);
         String[] projection = new String[]{MediaStore.Files.FileColumns.DATA};
 
+
         try (Cursor cursor = getContext().getContentResolver().query(uri, projection,
                 queryArgs, null)) {
+            long curtamp = System.currentTimeMillis();
             if (cursor != null) {
                 while (cursor.moveToNext()) {
                     final String data = cursor.getString(
@@ -775,11 +834,126 @@ public abstract class FileSystemProvider extends DocumentsProvider {
         }
     }
 
+    private static final class FileColumnIndexes {
+        final int documentId;
+        final int mimeType;
+        final int flags;
+        final int displayName;
+        final int lastModified;
+        final int size;
+
+        FileColumnIndexes(MatrixCursor cursor) {
+            documentId = cursor.getColumnIndex(Document.COLUMN_DOCUMENT_ID);
+            mimeType = cursor.getColumnIndex(Document.COLUMN_MIME_TYPE);
+            flags = cursor.getColumnIndex(Document.COLUMN_FLAGS);
+            displayName = cursor.getColumnIndex(Document.COLUMN_DISPLAY_NAME);
+            lastModified = cursor.getColumnIndex(Document.COLUMN_LAST_MODIFIED);
+            size = cursor.getColumnIndex(Document.COLUMN_SIZE);
+        }
+    }
+
+    private static String toDocId(String path) {
+        final String prefix = "/storage/emulated/0/";
+        return path.startsWith(prefix)
+                ? "primary:" + path.substring(prefix.length())
+                : path;
+    }
+
+    /**
+     * Derives the MIME type from a natively-scanned {@link FileEntry} without re-stating the
+     * file: directory-ness comes from {@link FileEntry#isDir}, the extension from
+     * {@link FileEntry#name}.
+     */
+    private String getDocumentType(FileEntry entry) {
+        if (entry.isDir) {
+            return Document.MIME_TYPE_DIR;
+        }
+        final String name = entry.name;
+        final int lastDot = (name == null) ? -1 : name.lastIndexOf('.');
+        if (lastDot >= 0) {
+            final String extension = name.substring(lastDot + 1).toLowerCase();
+            final String mime = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension);
+            if (mime != null) {
+                return mime;
+            }
+        }
+        return ContentResolver.MIME_TYPE_DEFAULT;
+    }
+
+    /**
+     * Fast path used by {@link #queryChildDocuments(String, String[], String, boolean)} when the
+     * directory was already scanned natively: every per-file attribute (size, mtime, writable,
+     * isDir, name) was collected with a single {@code stat()} + {@code access()} in
+     * {@code nativeListFiles}, so no additional filesystem calls are made here.
+     */
+    private RowBuilder includeFile(
+            final MatrixCursor result,
+            FileEntry entry,
+            FileColumnIndexes columns) throws FileNotFoundException {
+
+        final RowBuilder row = result.newRow();
+
+        final String path = entry.path;
+        final String docId = toDocId(path);
+
+        final String mimeType = getDocumentType(entry);
+        final boolean isDir = entry.isDir;
+
+        // 必需字段
+        row.add(columns.documentId, docId);
+        row.add(columns.mimeType, mimeType);
+
+        if (columns.flags != -1) {
+            int flags = 0;
+
+            if (entry.writable) {
+                flags |= Document.FLAG_SUPPORTS_DELETE;
+                flags |= Document.FLAG_SUPPORTS_RENAME;
+                flags |= Document.FLAG_SUPPORTS_MOVE;
+
+                if (isDir) {
+                    flags |= Document.FLAG_DIR_SUPPORTS_CREATE;
+                } else {
+                    flags |= Document.FLAG_SUPPORTS_WRITE;
+                }
+            }
+
+            if (isDir && shouldBlockDirectoryFromTree(docId)) {
+                flags |= Document.FLAG_DIR_BLOCKS_OPEN_DOCUMENT_TREE;
+            }
+
+            if (mimeType.startsWith("image/")) {
+                flags |= Document.FLAG_SUPPORTS_THUMBNAIL;
+            }
+
+            if (typeSupportsMetadata(mimeType)) {
+                flags |= Document.FLAG_SUPPORTS_METADATA;
+            }
+
+            row.add(columns.flags, flags);
+        }
+
+        if (columns.displayName != -1) {
+            row.add(columns.displayName, entry.name);
+        }
+
+        if (columns.lastModified != -1 && entry.mtime > 31536000000L) {
+            row.add(columns.lastModified, entry.mtime);
+        }
+
+        if (columns.size != -1) {
+            row.add(columns.size, entry.size);
+        }
+
+        return row;
+    }
+
+
     protected RowBuilder includeFile(final MatrixCursor result, String docId, File file)
             throws FileNotFoundException {
         final String[] columns = result.getColumnNames();
         final RowBuilder row = result.newRow();
-
+        long timestamp = System.currentTimeMillis();
         if (docId == null) {
             docId = getDocIdForFile(file);
         } else {
