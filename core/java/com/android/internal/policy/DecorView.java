@@ -56,8 +56,10 @@ import android.app.jank.AppJankStats;
 import android.app.jank.JankTracker;
 import android.compat.annotation.UnsupportedAppUsage;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.content.res.Resources;
+import android.graphics.Bitmap;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -67,8 +69,10 @@ import android.graphics.PixelFormat;
 import android.graphics.RecordingCanvas;
 import android.graphics.Rect;
 import android.graphics.RenderNode;
+import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
 import android.graphics.drawable.InsetDrawable;
 import android.graphics.drawable.LayerDrawable;
 import android.os.Handler;
@@ -1986,20 +1990,60 @@ public class DecorView extends FrameLayout implements RootViewSurfaceTaker, Wind
         if (clipTop > minY + 2 || yInDecor > minY + 2 || bottomInDecor < coverBottom - 2) {
             return false;
         }
-        if (view.isOpaque()) {
+        // Only trust concrete opaque drawables rather than View.isOpaque() /
+        // Drawable.getOpacity(), which is deprecated and commonly misreported as OPAQUE by
+        // transparent custom overlays (e.g. full-window watermark views drawn over content).
+        if (isSolidOpaqueDrawable(view.getBackground(), 0)) {
             return true;
         }
-        final Drawable bg = view.getBackground();
-        if (bg != null && bg.getOpacity() == PixelFormat.OPAQUE) {
+        if (view instanceof ImageView
+                && isSolidOpaqueDrawable(((ImageView) view).getDrawable(), 0)) {
             return true;
         }
-        if (bg instanceof ColorDrawable && Color.alpha(((ColorDrawable) bg).getColor()) >= 250) {
-            return true;
+        return false;
+    }
+
+    private static boolean isSolidOpaqueDrawable(@Nullable Drawable drawable, int depth) {
+        if (drawable == null || depth > 4) {
+            return false;
         }
-        if (view instanceof ImageView) {
-            final Drawable img = ((ImageView) view).getDrawable();
-            if (img != null && img.getOpacity() == PixelFormat.OPAQUE) {
-                return true;
+        final Drawable current = drawable.getCurrent();
+        if (current != null && current != drawable) {
+            return isSolidOpaqueDrawable(current, depth + 1);
+        }
+        if (drawable instanceof ColorDrawable) {
+            return Color.alpha(((ColorDrawable) drawable).getColor()) >= 250;
+        }
+        if (drawable instanceof GradientDrawable) {
+            final GradientDrawable gd = (GradientDrawable) drawable;
+            if (gd.getShape() == GradientDrawable.RECTANGLE && gd.getAlpha() >= 250) {
+                final ColorStateList color = gd.getColor();
+                if (color != null && Color.alpha(color.getDefaultColor()) >= 250) {
+                    return true;
+                }
+                final int[] colors = gd.getColors();
+                if (colors != null && colors.length > 0) {
+                    for (int i = 0; i < colors.length; i++) {
+                        if (Color.alpha(colors[i]) < 250) {
+                            return false;
+                        }
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (drawable instanceof BitmapDrawable) {
+            final BitmapDrawable bd = (BitmapDrawable) drawable;
+            final Bitmap bm = bd.getBitmap();
+            return bm != null && !bm.hasAlpha() && bd.getAlpha() >= 250;
+        }
+        if (drawable instanceof LayerDrawable) {
+            final LayerDrawable ld = (LayerDrawable) drawable;
+            for (int i = 0; i < ld.getNumberOfLayers(); i++) {
+                if (isSolidOpaqueDrawable(ld.getDrawable(i), depth + 1)) {
+                    return true;
+                }
             }
         }
         return false;

@@ -52,6 +52,7 @@ import com.android.wm.shell.common.ShellExecutor
 import com.android.wm.shell.common.SyncTransactionQueue
 import com.android.wm.shell.desktopmode.DesktopModeEventLogger
 import com.android.wm.shell.desktopmode.DesktopModeEventLogger.Companion.ResizeTrigger
+import com.android.wm.shell.desktopmode.DesktopOverviewPresentation
 import com.android.wm.shell.desktopmode.DesktopTasksController.SnapPosition
 import com.android.wm.shell.desktopmode.DesktopUserRepositories
 import com.android.wm.shell.desktopmode.ReturnToDragStartAnimator
@@ -512,7 +513,11 @@ class DesktopTilingWindowDecoration(
     ) {
         var leftTaskBroughtToFront = false
         var rightTaskBroughtToFront = false
-        if (info.type == TRANSIT_START_RECENTS_TRANSITION && isTilingManagerInitialised) {
+        if (
+            (info.type == TRANSIT_START_RECENTS_TRANSITION ||
+                DesktopOverviewPresentation.isOverviewSessionActive) &&
+                isTilingManagerInitialised
+        ) {
             hiddenByOverviewAnimation = true
             hideDividerBar()
         }
@@ -561,9 +566,15 @@ class DesktopTilingWindowDecoration(
         }
 
         if (leftTaskBroughtToFront && rightTaskBroughtToFront) {
-            logD("Tiled tasks brought to front")
-            desktopTilingDividerWindowManager?.showDividerBar(hiddenByOverviewAnimation)
-            hiddenByOverviewAnimation = false
+            if (DesktopOverviewPresentation.isOverviewSessionActive) {
+                logD("Overview session active; keeping tiling divider hidden")
+                hiddenByOverviewAnimation = true
+                hideDividerBar()
+            } else {
+                logD("Tiled tasks brought to front")
+                desktopTilingDividerWindowManager?.showDividerBar(hiddenByOverviewAnimation)
+                hiddenByOverviewAnimation = false
+            }
         }
 
         if (info.type == TRANSIT_END_RECENTS_TRANSITION) {
@@ -817,6 +828,11 @@ class DesktopTilingWindowDecoration(
     }
 
     fun onRecentsAnimationEndedToSameDesk() {
+        if (DesktopOverviewPresentation.isOverviewSessionActive) {
+            hiddenByOverviewAnimation = true
+            hideDividerBar()
+            return
+        }
         desktopTilingDividerWindowManager?.showDividerBar(hiddenByOverviewAnimation)
         hiddenByOverviewAnimation = false
     }
@@ -873,6 +889,11 @@ class DesktopTilingWindowDecoration(
     }
 
     fun showDividerBar(isTilingVisibleAfterRecents: Boolean) {
+        if (DesktopOverviewPresentation.isOverviewSessionActive) {
+            hiddenByOverviewAnimation = true
+            hideDividerBar()
+            return
+        }
         desktopTilingDividerWindowManager?.showDividerBar(isTilingVisibleAfterRecents)
     }
 
